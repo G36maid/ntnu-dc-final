@@ -2,8 +2,8 @@
 
 **TCP RTT fairness under heterogeneous congestion control (Reno / CUBIC / BBR) in ns-3.48.**
 
-Same bottleneck, different clocks, unfair shares — we put numbers on *when* it is
-unfair and by how much, using Jain's fairness index as the primary metric.
+We quantify how unevenly Reno, CUBIC and BBR share one bottleneck when their
+RTTs differ, using Jain's fairness index as the primary metric.
 
 ## Layout
 
@@ -64,4 +64,4 @@ goodputs each run; the analysis aggregates mean ± std over seeds.
 - 施博瀚 Stan Shih (41047034S)
 
 AI declaration: simulation, analysis, and figures were drafted with Claude Code
-assistance and reviewed by all members — declared per course policy.
+assistance and reviewed by all members, as required by course policy.
