@@ -170,7 +170,11 @@ main(int argc, char* argv[])
     }
 
     GlobalValue::Bind("RngRun", UintegerValue(seed));
-    Config::SetDefault("ns3::TcpSocketBase::Pacing", BooleanValue(pacing));
+    // ns-3.48 pacing knob lives on TcpSocketState ("EnablePacing", default false).
+    // BBR force-enables it for itself (tcp-bbr.cc "BBR must use pacing");
+    // Reno/CUBIC get a Linux-style cwnd/srtt x1.2 rate from TcpSocketBase::UpdatePacingRate,
+    // so uniform pacing is well-defined for all three algorithms.
+    Config::SetDefault("ns3::TcpSocketState::EnablePacing", BooleanValue(pacing));
     // Large socket buffers so the 10 Mbps bottleneck, not the endpoints, is the limit.
     Config::SetDefault("ns3::TcpSocket::SndBufSize", UintegerValue(4 << 20));
     Config::SetDefault("ns3::TcpSocket::RcvBufSize", UintegerValue(4 << 20));
@@ -243,11 +247,11 @@ main(int argc, char* argv[])
     }
 
     auto bottleLink = bottle.Install(routerL, routerR);
-    address.SetBase("10.0.0.0", "255.255.255.0");
-    address.Assign(bottleLink);
 
     // Bottleneck queue discipline + BDP-sized fifo buffer.
     // BDP uses the max-RTT flow so every flow's window fits once.
+    // NOTE: install BEFORE address.Assign - a device with IP already has
+    // a default root queue disc and refuses a second one.
     double maxAccessMs = 0;
     for (auto& d : delayList)
     {
@@ -275,6 +279,9 @@ main(int argc, char* argv[])
         return 1;
     }
     tch.Install(bottleLink.Get(0));
+
+    address.SetBase("10.0.0.0", "255.255.255.0");
+    address.Assign(bottleLink);
 
     Ipv4GlobalRoutingHelper::PopulateRoutingTables();
 
@@ -337,8 +344,10 @@ main(int argc, char* argv[])
         {
             std::string base = "/NodeList/" + std::to_string(senders.Get(i)->GetId()) +
                                "/$ns3::TcpL4Protocol/SocketList/0/";
-            Config::Connect(base + "CongestionWindow", MakeBoundCallback(&CwndTracer, i));
-            Config::Connect(base + "RTT", MakeBoundCallback(&RttTracer, i));
+            Config::ConnectWithoutContext(base + "CongestionWindow",
+                                         MakeBoundCallback(&CwndTracer, i));
+            Config::ConnectWithoutContext(base + "RTT",
+                                         MakeBoundCallback(&RttTracer, i));
         }
     });
 
