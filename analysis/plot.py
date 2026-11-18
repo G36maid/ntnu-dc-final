@@ -172,10 +172,10 @@ def main() -> None:
             with f.open() as fh:
                 for row in csv.DictReader(fh):
                     ts.append(float(row["t"]))
-                    cs.append(float(row["cwnd_bytes"]) / 1448.0)
+                    cs.append(float(row["cwnd_bytes"]) / 1024.0)
             ax.plot(ts, cs, lw=0.8, label=f"flow {i} ({by_config[trace_cfg][0]['flows'][i]['algo']}, RTT≈{by_config[trace_cfg][0]['flows'][i]['rttApproxMs']:.0f} ms)")
         ax.set_xlabel("time (s)")
-        ax.set_ylabel("cwnd (segments)")
+        ax.set_ylabel("cwnd (KB)")
         ax.set_title(f"{trace_cfg}: congestion window (seed dir {seed_dir.name})")
         ax.legend(fontsize=8)
         fig.tight_layout()

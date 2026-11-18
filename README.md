@@ -59,6 +59,9 @@ goodputs each run; the analysis aggregates mean ± std over seeds.
 
 ## Group 10
 
-- Jie Chung (41173058h)
-- Wenyin Chen (41147003S)
-- Stan Man (41047034S)
+- 鍾詠傑 Chung Yung-Chieh (41173058h)
+- 陳玟吟 Chen Wen-Yin (41147003S)
+- 施博瀚 Stan Shih (41047034S)
+
+AI declaration: simulation, analysis, and figures were drafted with Claude Code
+assistance and reviewed by all members — declared per course policy.
