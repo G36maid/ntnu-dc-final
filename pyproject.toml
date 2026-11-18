@@ -1,0 +1,6 @@
+[project]
+name = "ntnu-dc-final-analysis"
+version = "0.1.0"
+description = "analysis scripts for the group 10 RTT fairness experiment"
+requires-python = ">=3.11"
+dependencies = ["matplotlib", "numpy"]
