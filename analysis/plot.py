@@ -136,8 +136,8 @@ def main() -> None:
 
     # ---- fig 2: per-flow goodput for key configs ------------------------
     key_cfgs = [c for c in [
-        "reno-fifo-bulk", "cubic-fifo-bulk", "bbr-fifo-bulk",
-        "bbr-fqcodel-bulk", "reno+cubic+bbr-fifo-bulk",
+        "reno+reno+reno-fifo-bulk", "cubic+cubic+cubic-fifo-bulk", "bbr+bbr+bbr-fifo-bulk",
+        "bbr+bbr+bbr-fqcodel-bulk", "reno+cubic+bbr-fifo-bulk", "reno+cubic+bbr-fqcodel-bulk",
     ] if c in by_config]
     fig, ax = plt.subplots(figsize=(10, 5))
     width = 0.8 / 3
@@ -151,7 +151,7 @@ def main() -> None:
                    edgecolor="#0f172a", lw=0.5)
     ax.axhline(fair, color="#94a3b8", ls="--", lw=1, label="fair share (3.33 Mbps)")
     ax.set_xticks(range(len(key_cfgs)))
-    ax.set_xticklabels([c.replace("-", "\n") for c in key_cfgs], fontsize=9)
+    ax.set_xticklabels([c.replace("+reno+reno+reno", "").replace("reno+reno+reno", "reno×3").replace("cubic+cubic+cubic", "cubic×3").replace("bbr+bbr+bbr", "bbr×3").replace("reno+cubic+bbr", "mixed").replace("-", "\n") for c in key_cfgs], fontsize=9)
     ax.set_ylabel("goodput (Mbps)")
     ax.set_title("Per-flow goodput on the 10 Mbps bottleneck (RTT 22/42/82 ms, mean over seeds)")
     ax.legend(handles=[
@@ -161,8 +161,8 @@ def main() -> None:
     fig.tight_layout()
     fig.savefig(figdir / "goodput_flows.png", dpi=160)
 
-    # ---- fig 3: cwnd traces for bbr-fifo-bulk ---------------------------
-    trace_cfg = "bbr-fifo-bulk"
+    # ---- fig 3: cwnd traces for bbr fifo bulk ---------------------------
+    trace_cfg = "bbr+bbr+bbr-fifo-bulk"
     if trace_cfg in by_config:
         seed_dir = sorted(by_config[trace_cfg][0]["dir"].parent.glob("s*"))[0]
         fig, ax = plt.subplots(figsize=(10, 4))
