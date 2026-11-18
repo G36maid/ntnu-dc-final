@@ -1,0 +1,6 @@
+# generated experiment output (regenerate with make sweep / make analysis)
+results/
+
+# python
+.venv/
+__pycache__/
