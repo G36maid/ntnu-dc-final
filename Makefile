@@ -10,7 +10,7 @@ PAR ?= 4
 SIM_TIME ?= 60
 
 # The scratch binary name carries the build profile suffix; pick whatever exists.
-NS3_PROG := $(firstword $(wildcard $(NS3_DIR)/build/scratch/fairness/ns3.48-fairness-*))
+NS3_PROG := $(firstword $(wildcard $(NS3_DIR)/build/scratch/ns3.48-fairness-*))
 
 .PHONY: build smoke sweep analysis all clean
 

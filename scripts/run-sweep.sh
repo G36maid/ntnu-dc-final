@@ -29,10 +29,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 CONFIGS=(
-    reno|fifo|bulk reno|fqcodel|bulk reno|fifo|onoff reno|fqcodel|onoff
-    cubic|fifo|bulk cubic|fqcodel|bulk cubic|fifo|onoff cubic|fqcodel|onoff
-    bbr|fifo|bulk bbr|fqcodel|bulk bbr|fifo|onoff bbr|fqcodel|onoff
-    reno+cubic+bbr|fifo|bulk reno+cubic+bbr|fqcodel|bulk
+    "reno|fifo|bulk" "reno|fqcodel|bulk" "reno|fifo|onoff" "reno|fqcodel|onoff"
+    "cubic|fifo|bulk" "cubic|fqcodel|bulk" "cubic|fifo|onoff" "cubic|fqcodel|onoff"
+    "bbr|fifo|bulk" "bbr|fqcodel|bulk" "bbr|fifo|onoff" "bbr|fqcodel|onoff"
+    "reno+cubic+bbr|fifo|bulk" "reno+cubic+bbr|fqcodel|bulk"
 )
 
 mkdir -p "$RESULTS"
@@ -40,7 +40,8 @@ mkdir -p "$RESULTS"
 run_one() {
     local cfg=$1 seed=$2
     IFS='|' read -r algos qdisc traffic <<< "$cfg"
-    local name="${algos}-${qdisc}-${traffic}"
+    algos=${algos//+/,}   # filenames use '+', the program wants ','
+    local name="${algos//,/+}-${qdisc}-${traffic}"
     local out="$RESULTS/$name/s$seed"
     if [[ -f $out/meta.csv ]]; then
         echo "skip  $name s$seed (done)"
