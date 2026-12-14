@@ -12,7 +12,8 @@ from statistics import fmean, stdev
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
-from metrics import Case, Run, cases, load_runs, read_run, tables, trace
+from comparisons import paired_rows, paired_summary, write_evidence
+from metrics import MIXED, Case, Run, cases, load_runs, read_run, tables, trace
 
 BINARY = os.environ.get("FAIRNESS_BINARY")
 
@@ -31,14 +32,65 @@ class DesignTests(unittest.TestCase):
 
     def test_aggregate_per_run_fairness(self):
         case = Case("reno", "fifo")
+
         def run(seed, value):
             return Run(Path("."), seed, {"config": case.name}, {"jain": value}, {})
+
         first, second = run(1, 1 / 3), run(2, 1)
         rows, summary = tables({case: [first, second]})
         self.assertEqual(len(rows), 2)
         self.assertAlmostEqual(summary[0]["jain_mean"], fmean([1 / 3, 1]))
         self.assertAlmostEqual(summary[0]["jain_std"], stdev([1 / 3, 1]))
         self.assertIsNone(tables({case: [first]})[1][0]["jain_std"])
+
+    def test_paired_differences(self):
+        r = paired_summary([0.5, 0.7, 0.6], [0.6, 0.8, 0.7])
+        self.assertAlmostEqual(r["delta_mean"], 0.1)
+        self.assertAlmostEqual(r["delta_sd"], 0)
+        self.assertGreater(r["fifo_sd"], 0)
+        self.assertIsNone(paired_summary([0.5], [0.7])["delta_sd"])
+        with self.assertRaises(ValueError):
+            paired_summary([0.4, 0.6], [0.9])
+
+    def test_mixed_orders_are_averaged_inside_runs(self):
+        # Give each assignment a distinct effect. The two independent
+        # differences below should be 0.025 and 0.050, one per RNG run.
+        study = {}
+        for case in cases("final"):
+            order = MIXED.index(case.algo) if case.algo in MIXED else 0
+            settings = {
+                "algos": case.algos, "sim_time_s": 60,
+                "queue_pkts": math.ceil(case.bdp * 1250 * case.rtts[-1] / 1448),
+                **{f"rtt_f{i}_ms": v for i, v in enumerate(case.rtts)},
+            }
+            study[case] = []
+            for seed in (1, 2):
+                delta = seed * order / 100 if case.queue == "fqcodel" else 0
+                metrics = {
+                    "jain": 0.6 + delta, "min_share": 0.1, "edge_share_gap": 0.5,
+                    "total_mbps": 9, "loss_pct": 0, "delay_ms": 50, "queue_mean_pkts": 1,
+                    "queue_empty_fraction": 0, "queue_empty_after_10s": 0, "pending_ip_packets": 0,
+                    **{f"share_f{i}": s for i, s in enumerate((0.1, 0.3, 0.6))},
+                    **{f"delay_f{i}_ms": v / 2 + 10 for i, v in enumerate(case.rtts)},
+                }
+                starts = {f"start_f{i}_s": 1 + seed / 100 for i in range(3)}
+                study[case].append(Run(Path(case.name), seed, settings, metrics, starts))
+        rows = paired_rows(study)
+        selected = {r["metric"]: r for r in rows if r["group"] == "mixed" and
+                    r["traffic"] == "bulk" and r["buffer_bdp"] == 1 and r["rtt_ratio"] == 4}
+        jain = selected["jain"]
+        self.assertEqual((jain["orders_per_seed"], jain["seeds"]), (6, 2))
+        self.assertAlmostEqual(jain["delta_mean"], 0.0375)
+        self.assertAlmostEqual(jain["delta_sd"], stdev([0.025, 0.05]))
+        self.assertAlmostEqual(selected["share_bbr"]["fifo_mean"], 1 / 3)
+        self.assertAlmostEqual(selected["delay_above_propagation_ms"]["fifo_mean"], 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "documents require"):
+                write_evidence(Path(tmp), study, rows)
+            self.assertFalse((Path(tmp) / "evidence.tex").exists())
+        study[Case(MIXED[0], "fifo")][0].counters["start_f1_s"] += 0.02
+        with self.assertRaisesRegex(ValueError, "unmatched"):
+            paired_rows(study)
 
 
 @unittest.skipUnless(BINARY, "run make test to include the ns-3 integration tests")

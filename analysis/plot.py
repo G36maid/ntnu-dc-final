@@ -8,6 +8,7 @@ from pathlib import Path
 import matplotlib
 import numpy as np
 
+from comparisons import paired_rows, write_evidence
 from metrics import (
     BUFFERS, CHECKPOINT_RTTS, HOMOGENEOUS, MIXED, QUEUES, RTTS, TRAFFIC,
     Case, Run, Study, load_runs, tables, trace, write_table,
@@ -248,11 +249,15 @@ def main() -> None:
     parser.add_argument("--matrix", choices=("checkpoint", "final", "demo"))
     parser.add_argument("--seeds", nargs="+", type=int, help="select and require these seeds in every cell")
     parser.add_argument("--sim-time", type=float, help="require this common duration in seconds")
+    parser.add_argument("--evidence", action="store_true", help="prepare the full study for typesetting")
     args = parser.parse_args()
     root = args.results
+    if args.evidence and args.matrix != "final":
+        parser.error("--evidence requires --matrix final")
     try:
         matrix, study = load_runs(root / "sweep", args.matrix, args.seeds, args.sim_time)
         rows, summary = tables(study)
+        comparisons = paired_rows(study) if matrix == "final" else []
         folder = root / "figures"
         folder.mkdir(exist_ok=True)
         for name, fig in figures(matrix, study):
@@ -261,6 +266,10 @@ def main() -> None:
             plt.close(fig)
         write_table(root / "runs.csv", rows)
         write_table(root / "summary.csv", summary)
+        if comparisons:
+            write_table(root / "paired.csv", comparisons)
+        if args.evidence:
+            write_evidence(root, study, comparisons)
     except (ValueError, OSError) as exc:
         raise SystemExit(f"analysis failed — {exc}") from exc
     print(f"{matrix} — {len(rows)} runs, {len(summary)} configurations in {root}")
