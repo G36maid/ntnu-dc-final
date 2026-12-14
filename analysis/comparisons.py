@@ -25,9 +25,12 @@ def values(run: Run) -> dict[str, float]:
     )}
     if m["queue_empty_after_10s"] is not None:
         metrics["queue_empty_after_10s"] = m["queue_empty_after_10s"]
-    metrics["delay_above_propagation_ms"] = fmean(
-        m[f"delay_f{i}_ms"] - run.settings[f"rtt_f{i}_ms"] / 2 for i in range(3)
-    )
+    # With zero received packets the simulator's zero delay is a placeholder.
+    # There is no equal-path residual for that observation.
+    if all(run.counters[f"rx_f{i}_packets"] > 0 for i in range(3)):
+        metrics["delay_above_propagation_ms"] = fmean(
+            m[f"delay_f{i}_ms"] - run.settings[f"rtt_f{i}_ms"] / 2 for i in range(3)
+        )
     algorithms = run.settings["algos"].split("+")
     for i, name in enumerate(algorithms):
         metrics[f"share_f{i}"] = m[f"share_f{i}"]
@@ -50,7 +53,9 @@ def paired_rows(study: Study) -> list[dict]:
             samples["fifo"].append([values(run) for run in lhs])
             samples["fqcodel"].append([values(run) for run in rhs])
         first = samples["fifo"][0]
-        for metric in first[0]:
+        # Keep the same set of runs for every reported pair, including optional measures.
+        common = set.intersection(*(set(item) for q in QUEUES for order in samples[q] for item in order))
+        for metric in sorted(common):
             per_seed = [
                 [fmean(order[i][metric] for order in samples[q]) for i in range(len(first))]
                 for q in QUEUES

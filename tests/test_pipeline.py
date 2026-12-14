@@ -73,9 +73,14 @@ class DesignTests(unittest.TestCase):
                     **{f"share_f{i}": s for i, s in enumerate((0.1, 0.3, 0.6))},
                     **{f"delay_f{i}_ms": v / 2 + 10 for i, v in enumerate(case.rtts)},
                 }
-                starts = {f"start_f{i}_s": 1 + seed / 100 for i in range(3)}
-                study[case].append(Run(Path(case.name), seed, settings, metrics, starts))
+                counters = {f"start_f{i}_s": 1 + seed / 100 for i in range(3)}
+                counters.update({f"rx_f{i}_packets": 1 for i in range(3)})
+                study[case].append(Run(Path(case.name), seed, settings, metrics, counters))
+        study[Case("reno", "fqcodel")][1].counters["rx_f2_packets"] = 0
         rows = paired_rows(study)
+        self.assertFalse(any(r["metric"] == "delay_above_propagation_ms" for r in rows
+                             if r["group"] == "reno" and r["traffic"] == "bulk" and
+                             r["buffer_bdp"] == 1 and r["rtt_ratio"] == 4))
         selected = {r["metric"]: r for r in rows if r["group"] == "mixed" and
                     r["traffic"] == "bulk" and r["buffer_bdp"] == 1 and r["rtt_ratio"] == 4}
         jain = selected["jain"]
