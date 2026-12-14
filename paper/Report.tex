@@ -1,0 +1,417 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb,booktabs,graphicx,cite,url}
+\usepackage{fontspec}
+\setmainfont{texgyretermes}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,
+  ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\usepackage[hidelinks]{hyperref}
+\input{measures.tex}
+\graphicspath{{figures/}}
+\hypersetup{pdftitle={RTT Fairness of TCP NewReno, CUBIC, and BBRv1 on a Shared Bottleneck},
+            pdfauthor={Stan Shih, Group 10}}
+\setcounter{dbltopnumber}{1}
+\hyphenation{good-put through-put bottle-neck}
+\newcommand{\gpRow}[3]{#1 & \result{gp-#2-#3-0} & \result{gp-#2-#3-1} &
+  \result{gp-#2-#3-2} & \result{j-#2-#3}\\}
+\newcommand{\costRow}[2]{#1 & \mixed{#2}{fifo} & \mixed{#2}{fqcodel} &
+  $\mixed{#2}{delta}\pm\spread{#2}{delta}$\\}
+\begin{document}
+\title{RTT Fairness of TCP NewReno, CUBIC, and BBRv1 on a Shared Bottleneck}
+\author{Stan Shih, Group 10%
+\thanks{CSC0056 Data Communication, National Taiwan Normal University, Fall 2026.
+Student 41047034S. Group members are Chung Yung-Chieh (41173058H),
+Chen Wen-Yin (41147003S), and Stan Shih (41047034S).}}
+\maketitle
+
+\begin{abstract}
+Three TCP senders can keep a link busy while one receives very little
+of its capacity. We measure this imbalance with receiver payload counters
+in 3,600 ns-3.48 simulations. The experiment varies the ratio of longest
+to shortest propagation round-trip time (RTT) from one to eight,
+the queue limit from 0.25 to four bandwidth-delay products, and the
+application workload. For mixed NewReno, CUBIC, and BBRv1 transfers
+we test every assignment of the algorithms to paths. At 22, 44, and
+88~ms with a one-BDP limit and continuous traffic, the mean Jain index
+across the six assignments is \mixed{jain}{fifo} for FIFO and
+\mixed{jain}{fqcodel} for FQ-CoDel. The corresponding total goodputs
+are \mixed{total_mbps}{fifo} and \mixed{total_mbps}{fqcodel}~Mb/s.
+We use per-flow shares, observed IP losses, and delay to assess the cost
+of this change. A separate comparison holds the queue at 76 packets
+as RTT changes.
+\end{abstract}
+
+\begin{IEEEkeywords}
+BBRv1, congestion control, CUBIC, FQ-CoDel, Jain index, NewReno,
+ns-3, round-trip time.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{A}{t} a shared link, total throughput can conceal a large
+difference in what individual users receive. Consider one of our 60-second
+runs. A NewReno sender has a 22~ms path, a CUBIC sender has a 44~ms path,
+and a BBRv1 sender has an 88~ms path. With FIFO they deliver
+\demo{gp_f0_mbps}{fifo}, \demo{gp_f1_mbps}{fifo}, and
+\demo{gp_f2_mbps}{fifo}~Mb/s, respectively. This one observation
+cannot separate the effect of the algorithm from the effect of path length.
+BBRv1 happens to occupy the longest path.
+
+We investigate three questions. First, how does each controller divide
+capacity between its own flows as the RTTs diverge? Second, how does
+a mixed group divide capacity when each controller takes each path
+in turn? Third, how much does switching the forward bottleneck from a
+single FIFO to FQ-CoDel change fairness, goodput, delay, and loss under
+the same queue limit? We use Jain's index~\cite{jain} to measure the
+evenness of each allocation and report the individual shares to identify
+which flow gains. We treat bulk transfers as the primary RTT comparison.
+Staggered on/off sources test how those observations change under
+intermittent application demand.
+
+\section{Related Works}
+TCP's congestion window limits outstanding bytes. During congestion
+avoidance, NewReno increases the window as ACKs arrive~\cite{reno}.
+Delayed ACKs can slow the increase in ns-3~\cite{ns3}. With similar
+loss histories, a shorter feedback loop can accelerate growth.
+CUBIC bases its target
+on elapsed time since the last congestion event and includes a
+Reno-friendly region~\cite{cubic}. Its response still depends on the
+delivery of acknowledgments.
+
+The original BBR design estimates the bottleneck delivery rate and
+minimum RTT. It uses these estimates to pace traffic and limit the
+amount in flight~\cite{cardwell}. Ma et al.~\cite{ma} found that
+longer-RTT BBR flows can gain more bandwidth during probing. A gain
+above one sustained for a longer RTT can introduce a larger burst of
+excess data. Ware et al.~\cite{ware} modeled how BBR competes with
+loss-based senders and how the available buffer affects the outcome.
+Piotrowska~\cite{piotrowska} compared BBR versions across heterogeneous
+paths and buffer sizes. Those results motivate varying both factors
+here. Our measurements concern the original BBR model in ns-3.48,
+which the ns-3 project validated against Linux 5.4~\cite{ns3}.
+They do not establish how BBRv2 or BBRv3 would behave.
+
+FQ-CoDel combines flow classification, deficit-based scheduling,
+and a CoDel active queue manager for each queue~\cite{fq}. It gives
+a busy flow fewer opportunities to crowd out another backlogged flow.
+A sender without data ready to send can still receive a smaller share.
+The experiment measures the combined effect of replacing FIFO with
+FQ-CoDel. It cannot identify the separate contributions of the
+scheduler and the drop policy.
+
+\section{Method}
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{rtt_sweep.pdf}
+\caption{The upper row shows evenness. The lower row identifies
+the favored path. Each point uses five bulk runs at one BDP.}
+\label{fig:rtt}
+\end{figure*}
+
+\subsection{Controlled paths and queues}
+Three senders connect to a left router, and three receivers to a right
+router. Each flow traverses the same 10~Mb/s link between routers.
+Each access link runs at 100~Mb/s. We assign flow $i$ an access
+propagation delay $d_i$ at both ends. The bottleneck adds 1~ms per
+direction. The propagation RTT in milliseconds is therefore
+\begin{equation}
+ R_i=2(2d_i+1).
+\end{equation}
+This value excludes packet serialization and queuing. We label paths
+by $R_i$, and record the socket's smoothed RTT separately.
+
+Let $C=10^7$ bits/s, $R_{\max}$ be the largest base RTT in seconds,
+and $b$ the buffer multiplier. The root queue limit is
+\begin{equation}
+ K=\left\lceil b\,C\,R_{\max}/(8\cdot1448)\right\rceil
+ \quad\text{packets}.
+\end{equation}
+Both disciplines use this same integer limit. This is a normalization
+in payload segments. Actual packets also carry headers. We limit the
+device FIFO below the root to one waiting packet to prevent a second
+large buffer from masking the queue manager. We install the forward
+root before IP address assignment and leave the reverse path unchanged.
+FQ-CoDel uses the ns-3 defaults of 1,024 flow buckets, a 5~ms target,
+and a 100~ms interval. TCP ECN is off.
+
+\begin{table}[t]
+\caption{Path and Queue Settings at 10~Mb/s}
+\label{tab:paths}
+\centering
+\begin{tabular}{@{}crrr@{}}
+\toprule
+RTT ratio & Base RTTs (ms) & $K$ at 1 BDP & $b$ for $K=76$\\
+\midrule
+$1\times$ & 22, 22, 22 & 19 & 4.0\\
+$2\times$ & 22, 31, 44 & 38 & 2.0\\
+$4\times$ & 22, 44, 88 & 76 & 1.0\\
+$8\times$ & 22, 62, 176 & 152 & 0.5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Measurements}
+The sinks listen from second 1. The common payload interval is
+$[1,59)$ seconds. Let $B_i$ be the bytes delivered by TCP to
+\texttt{PacketSink} by the cutoff. We compute the goodput $g_i$ in
+Mb/s, its share $s_i$, and the three-flow Jain index $J$ as
+\begin{equation}
+ g_i=\frac{8B_i}{58\cdot10^6},\quad s_i=\frac{g_i}{\sum_jg_j},
+ \quad J=\frac{(\sum_i g_i)^2}{3\sum_i g_i^2}.
+\end{equation}
+A flow receiving no data remains in the denominator. An all-zero
+run fails validation. Equal goodput gives $J=1$. If a single sender
+receives all payload, $J=1/3$. To show the direction of RTT bias we
+use $100(s_2-s_0)$ in percentage points (pp). At equal RTT this is a
+comparison of two sender positions.
+
+FlowMonitor records forward TCP packets through second 60, including
+headers, retransmissions, and a one-second tail. The observed loss
+fraction is $\sum_i L_i/\sum_i T_i$ for lost and transmitted IP
+packets. Packets still unclassified at stop remain outside $L_i$.
+We weight mean one-way IP delay by received packets. Since traffic
+shares themselves can shift toward longer paths, we also report
+the equally weighted mean of each flow's delay minus $R_i/2$.
+This residual includes serialization and queuing along the path.
+It does not measure the bottleneck queue alone.
+
+We record window and smoothed RTT changes at the socket. We sample
+bytes in flight and forward root queue occupancy every 10~ms.
+For a check on queue drainage we count zero-occupancy samples from
+second 10 up to second 59, excluding the initial idle period.
+A 10~ms sample grid can miss short empty intervals.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{mixed_permutations.pdf}
+\caption{Each point averages both assignments of the other two
+controllers within each RNG run, then averages the five runs.}
+\label{fig:rotation}
+\end{figure*}
+
+\section{Performance Analysis}
+\subsection{Simulation setting}
+We use the ns-3.48 release~\cite{ns3}. The three controllers are
+\texttt{TcpNewReno}, \texttt{TcpCubic}, and \texttt{TcpBbr}. All use
+a 1,448-byte maximum segment size, an initial window of ten segments,
+4~MiB send and receive buffers, SACK, timestamps, and pacing.
+The TCP stack leaves the initial window unpaced. BBR enables pacing
+itself. Enabling pacing for the other controllers removes a difference
+in their default configuration.
+
+We cross three homogeneous groups and six mixed permutations with
+the four RTT profiles in Table~\ref{tab:paths}, five buffer multipliers
+($0.25,0.5,1,2,4$), two queues, and two workloads. Each of the 720
+configurations has five RNG runs. We fix the global seed to 1 and
+set \texttt{RngRun} to 1 through 5. Stream 100 draws an independent
+start offset uniformly from 0 to 100~ms for each sender. Each BBR
+socket uses stream $4+i$. The same run number pairs start times across
+queues. We report means and sample standard deviations (SDs).
+For mixed comparisons we first average assignments within a run number,
+then take the mean and SD over the five run numbers. We compute paired
+changes as FQ-CoDel minus FIFO within each run number.
+
+Bulk sources keep writing until second 59. The on/off sources offer
+10~Mb/s for two seconds at a time, with two seconds off. Sender $i$
+starts $4i/3$ seconds later in addition to its random offset. Each
+starts with an off period after connection establishment. Three such
+senders have a nominal combined rate of 15~Mb/s before TCP backpressure.
+An application pause can leave TCP with queued data.
+
+\subsection{Performance results for homogeneous flows}
+At $4\times$ RTT and one BDP, the shortest and longest NewReno
+paths deliver \result{gp-reno-fifo-0} and \result{gp-reno-fifo-2}~Mb/s
+on FIFO. For BBRv1 these values are \result{gp-bbr-fifo-0} and
+\result{gp-bbr-fifo-2}~Mb/s. Figure~\ref{fig:rtt} shows the effect
+of moving from equal RTTs to an eightfold difference. CUBIC's
+FIFO Jain index changes from \baseJ{cubic}{1}{fifo} at equal RTTs
+to \baseJ{cubic}{8}{fifo} at $8\times$.
+
+\begin{table}[t]
+\caption{Mean Payload Goodput at 22, 44, and 88~ms (Mb/s)}
+\label{tab:bulk}
+\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Bulk, one BDP & 22 ms & 44 ms & 88 ms & Mean $J$\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{FIFO}}\\
+\gpRow{NewReno}{reno}{fifo}
+\gpRow{CUBIC}{cubic}{fifo}
+\gpRow{BBRv1}{bbr}{fifo}
+\gpRow{Mixed, fixed}{reno+cubic+bbr}{fifo}
+\midrule
+\multicolumn{5}{@{}l}{\emph{FQ-CoDel}}\\
+\gpRow{NewReno}{reno}{fqcodel}
+\gpRow{CUBIC}{cubic}{fqcodel}
+\gpRow{BBRv1}{bbr}{fqcodel}
+\gpRow{Mixed, fixed}{reno+cubic+bbr}{fqcodel}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:bulk} reports the mean of each flow's payload rate.
+The last column averages the five per-run indices. In the fixed mixed
+assignment the path order is NewReno, CUBIC, then BBRv1. The
+distinction matters because computing the index after averaging the
+rates can conceal reversals between runs.
+
+\begin{table}[t]
+\caption{FIFO Share Gap at a Fixed 76-Packet Limit (pp)}
+\label{tab:fixed}
+\centering
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Controller & $1\times$ & $2\times$ & $4\times$ & $8\times$\\
+\midrule
+NewReno & \edge{reno}{1}{4} & \edge{reno}{2}{2} & \edge{reno}{4}{1} & \edge{reno}{8}{0.5}\\
+CUBIC & \edge{cubic}{1}{4} & \edge{cubic}{2}{2} & \edge{cubic}{4}{1} & \edge{cubic}{8}{0.5}\\
+BBRv1 & \edge{bbr}{1}{4} & \edge{bbr}{2}{2} & \edge{bbr}{4}{1} & \edge{bbr}{8}{0.5}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A constant BDP multiplier changes the absolute queue limit when
+the longest RTT changes. The last column of Table~\ref{tab:paths}
+specifies the four multipliers that keep $K=76$ throughout.
+Table~\ref{tab:fixed} shows the corresponding share gaps. At $8\times$,
+using one BDP (152 packets) instead gives gaps of \edge{reno}{8}{1},
+\edge{cubic}{8}{1}, and \edge{bbr}{8}{1}~pp for NewReno, CUBIC, and
+BBRv1, respectively. A positive gap favors the longer path.
+
+\subsection{Rotating the mixed assignment}
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{buffer_sweep.pdf}
+\caption{Mixed bulk traffic across five queue limits. Goodput covers
+58 seconds. The IP diagnostics include the final second.}
+\label{fig:buffer}
+\end{figure*}
+
+At 22, 44, and 88~ms, BBRv1 receives
+\result{position-fifo-bbr-0}\%, \result{position-fifo-bbr-1}\%, and
+\result{position-fifo-bbr-2}\% of aggregate payload respectively
+when assigned to each FIFO path (Fig.~\ref{fig:rotation}).
+The corresponding FQ-CoDel values are
+\result{position-fqcodel-bbr-0}\%, \result{position-fqcodel-bbr-1}\%,
+and \result{position-fqcodel-bbr-2}\%.
+These conditional percentages describe different experiments.
+At each position the other two controllers exchange paths, so the
+comparison accounts for their ordering. Across all six orderings,
+BBRv1's FIFO share is \mixed{share_bbr}{fifo}\%. For comparison,
+when all three paths have the same 22~ms RTT, its share is
+\result{mixed-bulk-1-1-share_bbr-fifo-mean}\%.
+
+\subsection{Queue discipline and cost}
+\begin{table}[t]
+\caption{Mixed Bulk Traffic at $4\times$ RTT and One BDP}
+\label{tab:cost}
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Measure & FIFO & FQ-CoDel & Paired change $\pm$ SD\\
+\midrule
+\costRow{Jain index}{jain}
+\costRow{Goodput (Mb/s)}{total_mbps}
+\costRow{Loss (\%)}{loss_pct}
+\costRow{IP delay (ms)}{delay_ms}
+\costRow{Residual (ms)}{delay_above_propagation_ms}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across 360 matched configuration pairs, FQ-CoDel gives a higher
+five-run mean $J$ in \result{improved} pairs and a lower mean in
+\result{declined}. The changes range from \result{delta-low} to
+\result{delta-high}. This is a descriptive count over the tested
+grid. It gives six mixed assignments to every three homogeneous
+groups and treats a small difference the same as a large one.
+
+Table~\ref{tab:cost} isolates the mixed bulk case at one BDP.
+Loss changes are in percentage points. The mean minimum flow share
+is \mixed{min_share}{fifo}\% with FIFO and
+\mixed{min_share}{fqcodel}\% with FQ-CoDel.
+The mean numbers of unclassified IP packets at stop are
+\mixed{pending_ip_packets}{fifo} and
+\mixed{pending_ip_packets}{fqcodel}, respectively.
+Figure~\ref{fig:buffer} compares the same assignments as the
+queue limit changes.
+
+\subsection{Intermittent traffic and queue occupancy}
+For three BBRv1 flows on FIFO at $4\times$ and one BDP,
+bulk and on/off traffic produce mean Jain indices of
+\duty{bulk}{jain}{fifo} and \duty{onoff}{jain}{fifo}.
+The root queue is empty in \duty{bulk}{queue_empty_after_10s}{fifo}\%
+of bulk samples and \duty{onoff}{queue_empty_after_10s}{fifo}\%
+of on/off samples after second 10. Counting empty samples alone
+cannot establish a cause for a change in fairness. On/off sources
+also face a per-application demand limit, and the start phase is tied
+to sender position. Each source can keep transmitting buffered data
+while its application is off.
+
+\subsection{Scope and reproducibility}
+The measured rates include connection establishment and transient
+behavior. We test three flows, one link rate, and a fixed set of
+endpoints. The model omits cross traffic and physical link errors.
+Five run numbers describe sensitivity to the selected randomness.
+They cannot support a claim about all Internet paths. A follow-up
+could randomize application phases independently of path order and
+vary the bottleneck rate.
+
+The project fixes ns-3 at release 3.48 and provides
+\texttt{make demo} for the matched pair in the introduction.
+\texttt{make final documents} regenerates the full experiment,
+checks per-run inputs and file hashes, recomputes the metrics from
+receiver counters, and builds the figures and documents.
+
+\section{Conclusion}
+The order in which a mixed experiment assigns controllers to paths
+changes what can be inferred about RTT. In our balanced $4\times$
+bulk comparison, the FQ-CoDel change in mean fairness is
+$\mixed{jain}{delta}\pm\spread{jain}{delta}$ and the change in
+total goodput is $\mixed{total_mbps}{delta}$~Mb/s.
+The observed loss rate changes by $\mixed{loss_pct}{delta}$~pp.
+The individual flow rates and these costs put the fairness index
+in context.
+
+\section*{AI Assistance}
+The checkpoint used Claude Code. OpenAI Codex assisted with the
+final simulation changes, experiment execution, analysis, tests,
+figures, and drafting of this report and the presentation.
+The numerical results come from the ns-3 experiments.
+
+\begin{thebibliography}{10}
+\bibitem{jain}
+R. Jain, D.-M. Chiu, and W. R. Hawe, ``A quantitative measure of fairness
+and discrimination for resource allocation in shared computer systems,''
+Digital Equipment Corp., Tech. Rep. TR-301, Sep. 1984.
+\href{https://arxiv.org/abs/cs/9809099}{arXiv:cs/9809099}.
+\bibitem{reno}
+M. Allman, V. Paxson, and E. Blanton, ``TCP congestion control,''
+IETF, \href{https://www.rfc-editor.org/rfc/rfc5681}{RFC 5681}, Sep. 2009.
+\bibitem{ns3}
+The ns-3 Project, ``TCP models in ns-3,'' \emph{Model Library}, release
+3.48, 2026. \href{https://gitlab.com/nsnam/ns-3-dev/-/blob/ns-3.48/src/internet/doc/tcp.rst}{Model documentation at the release tag}.
+\bibitem{cubic}
+L. Xu, S. Ha, I. Rhee, V. Goel, and L. Eggert, ``CUBIC for fast and
+long-distance networks,'' IETF,
+\href{https://www.rfc-editor.org/rfc/rfc9438}{RFC 9438}, Aug. 2023.
+\bibitem{cardwell}
+N. Cardwell, Y. Cheng, C. S. Gunn, S. H. Yeganeh, and V. Jacobson,
+``\href{https://research.google/pubs/bbr-congestion-based-congestion-control-2/}{BBR: Congestion-based congestion control},''
+\emph{ACM Queue}, vol. 14, no. 5, pp. 20--53, 2016.
+\bibitem{ma}
+S. Ma, J. Jiang, W. Wang, and B. Li, ``Fairness of congestion-based
+congestion control: Experimental evaluation and analysis,''
+\href{https://arxiv.org/abs/1706.09115}{arXiv:1706.09115}, 2017.
+\bibitem{ware}
+R. Ware, M. K. Mukerjee, S. Seshan, and J. Sherry, ``Modeling BBR's
+interactions with loss-based congestion control,'' in \emph{Proc. ACM IMC},
+2019, \href{https://doi.org/10.1145/3355369.3355604}{doi: 10.1145/3355369.3355604}.
+\bibitem{piotrowska}
+A. Piotrowska, ``Performance evaluation of TCP BBRv3 in networks with
+multiple round trip times,'' \emph{Appl. Sci.}, vol. 14, no. 12, Art.
+no. 5053, 2024, \href{https://doi.org/10.3390/app14125053}{doi: 10.3390/app14125053}.
+\bibitem{fq}
+T. Hoeiland-Joergensen et al., ``The flow queue CoDel packet scheduler
+and active queue management algorithm,'' IETF,
+\href{https://www.rfc-editor.org/rfc/rfc8290}{RFC 8290}, Jan. 2018.
+\end{thebibliography}
+\end{document}

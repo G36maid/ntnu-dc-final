@@ -1,0 +1,358 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usefonttheme{professionalfonts}
+\usepackage{fontspec,booktabs,graphicx,amsmath,amssymb,tikz}
+\setsansfont{texgyreheros}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,
+  ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\newfontfamily\chinese{HaranoAjiGothic-Medium.otf}
+\input{measures.tex}
+\graphicspath{{figures/}}
+\definecolor{navy}{HTML}{0F172A}
+\definecolor{gold}{HTML}{FBBF24}
+\definecolor{muted}{HTML}{475569}
+\definecolor{blue}{HTML}{125B9C}
+\definecolor{teal}{HTML}{00766C}
+\definecolor{amber}{HTML}{B74713}
+\definecolor{pale}{HTML}{CBD5E1}
+\hypersetup{pdftitle={RTT Fairness of TCP NewReno, CUBIC, and BBRv1},
+  pdfauthor={Chung Yung-Chieh, Chen Wen-Yin, Stan Shih}}
+\setbeamertemplate{navigation symbols}{}
+\setbeamersize{text margin left=8mm,text margin right=8mm}
+\setbeamercolor{normal text}{fg=navy,bg=white}
+\setbeamercolor{frametitle}{fg=navy}
+\setbeamercolor{structure}{fg=blue}
+\setbeamercolor{math text}{fg=navy}
+\setbeamerfont{frametitle}{series=\bfseries,size=\Large}
+\setbeamertemplate{frametitle}{\vspace{3mm}\insertframetitle\par}
+\setbeamercolor{footline}{fg=muted,bg=white}
+\setbeamertemplate{footline}{%
+  \begin{beamercolorbox}[wd=\paperwidth,leftskip=8mm,rightskip=8mm,ht=3mm,dp=3mm]{footline}
+    \small\textbf{Group 10}\quad\insertsectionhead\hfill\insertframenumber\,/\,\inserttotalframenumber
+  \end{beamercolorbox}}
+\newcommand{\lead}[1]{\textbf{\color{blue}#1}}
+\newcommand{\noteLine}[1]{\par\medskip{\small\color{muted}#1\par}}
+\newcommand{\metricrow}[2]{#1 & \mixed{#2}{fifo} & \mixed{#2}{fqcodel} &
+  $\mixed{#2}{delta}\pm\spread{#2}{delta}$\\}
+\newcommand{\covername}[3]{{\chinese #1}\quad #2\hfill{\color{pale}#3}\par}
+\begin{document}
+
+{
+\setbeamercolor{background canvas}{bg=navy}
+\begin{frame}[plain]
+\color{white}
+{\color{gold}\bfseries NTNU\quad / \quad CSC0056 Data Communication\quad / \quad Group 10}\par
+\vspace{9mm}
+{\fontsize{26}{30}\selectfont\bfseries RTT fairness on a shared link\par}
+\vspace{2mm}
+{\Large TCP NewReno, CUBIC, and BBRv1 in ns-3.48\par}
+\vspace{11mm}
+\begin{minipage}{9.5cm}
+\covername{鍾詠傑}{Chung Yung-Chieh}{41173058H}
+\smallskip
+\covername{陳玟吟}{Chen Wen-Yin}{41147003S}
+\smallskip
+\covername{施博瀚}{Stan Shih}{41047034S}
+\end{minipage}
+\end{frame}
+}
+
+\section{Motivation}
+\begin{frame}{What does a busy link hide?}
+Three continuous transfers share a 10~Mb/s link. Each row uses the
+same controllers, paths, and start times.
+\par\bigskip
+\centering
+\begin{tikzpicture}[x=1.03cm,y=1cm]
+  \foreach \q/\queue/\pos in {fifo/FIFO/1.14,fqcodel/FQ-CoDel/0}{
+    \pgfmathsetmacro{\a}{\demo{gp_f0_mbps}{\q}}
+    \pgfmathsetmacro{\b}{\demo{gp_f1_mbps}{\q}}
+    \pgfmathsetmacro{\c}{\demo{gp_f2_mbps}{\q}}
+    \node[anchor=east,font=\bfseries] at (-.1,\pos+.3) {\queue};
+    \fill[blue] (0,\pos) rectangle (\a,\pos+.6);
+    \fill[amber] (\a,\pos) rectangle (\a+\b,\pos+.6);
+    \fill[teal] (\a+\b,\pos) rectangle (\a+\b+\c,\pos+.6);
+    \node[anchor=west,font=\small] at (10.1,\pos+.3) {$J=\demo{jain}{\q}$};
+  }
+  \draw[muted] (0,-.15)--(10,-.15);
+  \foreach \x in {0,2,4,6,8,10}{
+    \draw[muted] (\x,-.15)--(\x,-.23) node[below,font=\small] {\x};}
+  \node[font=\small] at (5,-.96) {Receiver payload goodput (Mb/s)};
+\end{tikzpicture}
+\par\smallskip
+\textcolor{blue}{\textbf{NewReno} 22 ms}\qquad
+\textcolor{amber}{\textbf{CUBIC} 44 ms}\qquad
+\textcolor{teal}{\textbf{BBRv1} 88 ms}
+\noteLine{One matched pair at one BDP, RNG run 1. BBRv1 also has the longest path.}
+\end{frame}
+
+\begin{frame}{How do we separate the controller from the path?}
+\large
+\lead{1 \quad Keep the controller fixed.}\par
+Vary the longest RTT from 22 to 176~ms. Which path gains?
+\par\bigskip
+\lead{2 \quad Rotate the controllers.}\par
+Assign NewReno, CUBIC, and BBRv1 to the paths in all six orders.
+\par\bigskip
+\lead{3 \quad Change the queue.}\par
+Compare FQ-CoDel with FIFO at equal packet limits. What happens
+to goodput, delay, and loss?
+\end{frame}
+
+\section{Experiment design}
+\begin{frame}{All three flows cross the same bottleneck}
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+ endpoint/.style={draw=navy,thick,fill=white,minimum width=12mm,minimum height=7mm},
+ router/.style={draw=navy,circle,fill=navy,text=white,minimum size=9mm}]
+ \node[router] (L) at (3.25,0) {L};
+ \node[router] (R) at (9.55,0) {R};
+ \foreach \i/\pos/\d in {0/1.45/5,1/0/10.5,2/-1.45/21.5}{
+    \node[endpoint] (S\i) at (0,\pos) {S\i};
+    \node[endpoint] (D\i) at (12.8,\pos) {D\i};
+    \draw[->,blue,thick] (S\i)-- node[above,sloped,font=\small] {\d~ms} (L);
+    \draw[->,blue,thick] (R)-- node[above,sloped,font=\small] {\d~ms} (D\i);
+ }
+ \draw[->,amber,very thick] (L)-- node[above,font=\bfseries] {10 Mb/s $\cdot$ 1 ms}
+    node[below=1mm] {FIFO or FQ-CoDel} (R);
+ \node[font=\small,text=muted] at (6.4,1.48) {Each access link runs at 100 Mb/s};
+ \node[text=navy] at (6.4,-1.48) {Base RTT $= 4d + 2$ ms};
+\end{tikzpicture}
+\par\bigskip
+\lead{Example at $4\times$ RTT}\quad Each end adds $d$.
+The base RTTs are 22, 44, and 88~ms.
+\noteLine{Only the forward root queue changes. The device below it holds one waiting packet.}
+\end{frame}
+
+\begin{frame}{The experiment covers 720 configurations}
+\renewcommand{\arraystretch}{1.20}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Factor & Levels & Values\\
+\midrule
+Controllers & 9 & 3 homogeneous groups and 6 mixed orders\\
+RTT ratio & 4 & $1\times$, $2\times$, $4\times$, $8\times$ relative to 22~ms\\
+Buffer limit & 5 & 0.25, 0.5, 1, 2, 4 times the largest path BDP\\
+Root queue & 2 & FIFO and FQ-CoDel\\
+Workload & 2 & Continuous and staggered on/off traffic\\
+\bottomrule
+\end{tabular}
+\par\bigskip
+\lead{Five RNG runs per configuration give 3,600 simulations.}\par
+Each lasts 60~s. Each sender gets up to 100~ms of random start jitter.
+Matched queues share the same offsets.
+\noteLine{BDP is the bandwidth-delay product. The queue cap rounds up to whole 1,448-byte payload segments. TCP pacing is on for every controller.}
+\end{frame}
+
+\begin{frame}{Fairness starts with bytes delivered to each sink}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{.48\textwidth}
+\lead{Payload goodput}\par\medskip
+Count bytes delivered to each application over the same 58 seconds.
+\[
+g_i = \frac{8 B_i}{58\cdot 10^6}\ \mathrm{Mb/s}
+\]
+Exclude the last second so packets draining after the senders stop
+do not inflate goodput.
+\end{column}
+\begin{column}{.45\textwidth}
+\lead{Jain's fairness index}\par\medskip
+Compute this for each run before averaging across runs.
+\[
+ J = \frac{(\sum_i g_i)^2}{3\sum_i g_i^2}
+\]
+Equal rates give 1. A single flow taking all payload gives $1/3$.
+\end{column}
+\end{columns}
+\noteLine{FlowMonitor measures one-way IP delay and observed loss through second 60. It includes headers, retransmissions, and the drain interval.}
+\end{frame}
+
+\section{Question 1 / Homogeneous flows}
+\begin{frame}{Which path gains as RTTs diverge?}
+\centering
+\includegraphics[height=6.05cm]{rtt_sweep.pdf}
+\par{\small A positive gap means the longest path gets more payload than the shortest path.}
+\end{frame}
+
+\begin{frame}{One BDP holds more packets on a longer path}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{.46\textwidth}
+\lead{The queue grows with RTT.}
+\par\medskip
+\renewcommand{\arraystretch}{1.16}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Ratio & RTTs (ms) & Cap (pkts)\\
+\midrule
+$1\times$ & 22, 22, 22 & 19\\
+$2\times$ & 22, 31, 44 & 38\\
+$4\times$ & 22, 44, 88 & 76\\
+$8\times$ & 22, 62, 176 & 152\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{.48\textwidth}
+\lead{Compare two caps at $8\times$ RTT.}
+\par\medskip
+\renewcommand{\arraystretch}{1.16}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+FIFO & 152 pkts & 76 pkts\\
+\midrule
+NewReno & \edge{reno}{8}{1} & \edge{reno}{8}{0.5}\\
+CUBIC & \edge{cubic}{8}{1} & \edge{cubic}{8}{0.5}\\
+BBRv1 & \edge{bbr}{8}{1} & \edge{bbr}{8}{0.5}\\
+\bottomrule
+\end{tabular}
+\end{column}
+\end{columns}
+\par\bigskip
+The right table gives the long path's share minus the short path's
+share in percentage points, averaged over five bulk runs.
+\noteLine{For a fixed 76-packet cap across the four RTT profiles, use 4, 2, 1, and 0.5 BDP respectively.}
+\end{frame}
+
+\section{Question 2 / Mixed flows}
+\begin{frame}{What happens when BBRv1 moves to the short path?}
+\centering
+\includegraphics[height=5.72cm]{mixed_permutations.pdf}
+\par\smallskip\small
+BBRv1's FIFO share is \result{position-fifo-bbr-0}\% at 22~ms
+and \result{position-fifo-bbr-2}\% at 88~ms.
+\end{frame}
+
+\section{Question 3 / Queue discipline}
+\begin{frame}{What does the queue change cost?}
+Mixed bulk transfers at 22, 44, and 88~ms with a 76-packet limit.
+\par\bigskip
+\centering
+\renewcommand{\arraystretch}{1.13}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Measure & FIFO & FQ-CoDel & Change $\pm$ SD\\
+\midrule
+\metricrow{Jain fairness index}{jain}
+\metricrow{Smallest flow share (\%)}{min_share}
+\metricrow{Total goodput (Mb/s)}{total_mbps}
+\metricrow{One-way IP delay (ms)}{delay_ms}
+\metricrow{Observed IP loss (\%)}{loss_pct}
+\bottomrule
+\end{tabular}
+\noteLine{Change is FQ-CoDel minus FIFO, in percentage points for shares and loss. Average the six orders within each RNG run, then compare five matched runs.}
+\end{frame}
+
+\begin{frame}{How much does the buffer limit matter?}
+\begin{columns}[c,onlytextwidth]
+\begin{column}{.68\linewidth}
+\includegraphics[width=\linewidth]{buffer_sweep.pdf}
+\end{column}
+\begin{column}{.30\linewidth}
+\lead{Same paths, five limits}\par\medskip
+The root queue ranges from 19 to 304 packets.
+\par\bigskip
+FQ-CoDel changes both scheduling and packet drops. These runs measure
+their combined effect.
+\end{column}
+\end{columns}
+\end{frame}
+
+\section{Traffic and time series}
+\begin{frame}{Can an application pause empty the queue?}
+Each on/off source offers 10~Mb/s for two seconds, then pauses for two.
+The three starts are staggered by $4/3$~s plus jitter.
+\par\bigskip
+\centering
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Three BBRv1 senders on FIFO & Continuous & On/off\\
+\midrule
+Mean Jain index & \duty{bulk}{jain}{fifo} & \duty{onoff}{jain}{fifo}\\
+Empty queue samples (\%) &
+\duty{bulk}{queue_empty_after_10s}{fifo} & \duty{onoff}{queue_empty_after_10s}{fifo}\\
+\bottomrule
+\end{tabular}
+\par\bigskip
+\raggedright
+TCP can still transmit buffered bytes during an application pause.
+The traffic pattern also changes who has data ready.
+\noteLine{Base RTTs of 22, 44, and 88~ms at one BDP. We sample the root queue every 10~ms from 10~s up to 59~s. Short empty intervals can be missed.}
+\end{frame}
+
+\begin{frame}{How much data is actually in flight?}
+\begin{columns}[c,onlytextwidth]
+\begin{column}{.59\linewidth}
+\includegraphics[width=\linewidth]{cwnd_bbr_fifo.pdf}
+\end{column}
+\begin{column}{.38\linewidth}
+\lead{Read the first two traces together.}\par\medskip
+The congestion window limits transmission. Bytes in flight track
+outstanding data.
+\par\bigskip
+Read smoothed RTT alongside queue occupancy to see how the delay
+changes over time.
+\end{column}
+\end{columns}
+\end{frame}
+
+\section{Findings}
+\begin{frame}{What should we conclude from the matched pairs?}
+\lead{Across the full grid}\par
+FQ-CoDel produces a higher mean Jain index in \result{improved}
+of the 360 matched configurations. The smallest change is
+$\result{delta-low}$ and the largest is $\result{delta-high}$.
+\par\bigskip
+\lead{For mixed bulk traffic at $4\times$ RTT and one BDP}\par
+Fairness changes by $\mixed{jain}{delta}$. Total goodput changes by
+$\mixed{total_mbps}{delta}$~Mb/s and observed packet loss by
+$\mixed{loss_pct}{delta}$ percentage points.
+\par\bigskip
+\lead{Scope}\par
+The experiment covers three flows on one 10~Mb/s link in ns-3.48.
+The BBR results apply to its BBRv1 model.
+\end{frame}
+
+\section{Demo}
+\begin{frame}{Reproduce the opening pair}
+\lead{Run \texttt{make demo} from the repository root.}\par\medskip
+The command runs two 60-second simulations and checks the payload
+counters against the recorded fairness index.
+\par\bigskip
+\centering
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Mb/s & NewReno & CUBIC & BBRv1 & Total\\
+\midrule
+FIFO & \demo{gp_f0_mbps}{fifo} & \demo{gp_f1_mbps}{fifo}
+  & \demo{gp_f2_mbps}{fifo} & \demo{total_mbps}{fifo}\\
+FQ-CoDel & \demo{gp_f0_mbps}{fqcodel} & \demo{gp_f1_mbps}{fqcodel}
+  & \demo{gp_f2_mbps}{fqcodel} & \demo{total_mbps}{fqcodel}\\
+\bottomrule
+\end{tabular}
+\par\bigskip
+\raggedright
+Open \texttt{results/demo/figures/goodput\_flows.pdf} to see the
+per-flow rates. Rerunning verifies and reuses intact outputs.
+\noteLine{To rebuild all 3,600 runs, figures, tables, and both PDFs, use \texttt{make final documents}.}
+\end{frame}
+
+\section{Sources}
+\begin{frame}{References and AI assistance}
+\small
+\lead{Metrics and congestion control}\par
+Jain, Chiu, and Hawe, \textit{A Quantitative Measure of Fairness}, DEC-TR-301, 1984.\\
+IETF, \href{https://www.rfc-editor.org/rfc/rfc5681}{RFC 5681} (TCP) and
+\href{https://www.rfc-editor.org/rfc/rfc9438}{RFC 9438} (CUBIC).\\
+Cardwell et al., \textit{BBR: Congestion-Based Congestion Control}, ACM Queue, 2016.
+\par\medskip
+\lead{RTT bias, competing flows, and queueing}\par
+Ma et al., \textit{Fairness of Congestion-Based Congestion Control}, 2017.\\
+Ware et al., \textit{Modeling BBR's Interactions with Loss-Based Congestion Control}, IMC, 2019.\\
+IETF, \href{https://www.rfc-editor.org/rfc/rfc8290}{RFC 8290} (FQ-CoDel).
+The ns-3 Project, \textit{Model Library}, release 3.48.
+\par\bigskip
+\lead{AI assistance}\par
+The checkpoint used Claude Code. OpenAI Codex assisted with simulation
+changes, execution, analysis, testing, figures, and the report and slide drafts.
+The measurements come from ns-3.
+\end{frame}
+\end{document}
