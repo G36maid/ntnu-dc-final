@@ -1,40 +1,69 @@
-# Group 10 final project - TCP RTT fairness experiment orchestration
-#
-# NS3_DIR can point at any ns-3.48 checkout (e.g. a sibling coursework repo):
-#   make build NS3_DIR=/path/to/ns-3
+# Group 10 TCP RTT fairness experiments, using a configured ns-3.48 tree.
 NS3_DIR ?= ns-3
+NS3 ?= uv run --no-project python ./ns3
 PY ?= uv run python
-SEEDS ?= 1 2 3
-RESULTS ?= results
+JOBS ?= 4
 PAR ?= 4
+
+# Standalone analysis can infer a custom seed set and duration from the data.
+checkpoint_args := $(if $(SEEDS),--seeds $(SEEDS)) $(if $(SIM_TIME),--sim-time $(SIM_TIME))
+final_args := $(if $(FINAL_SEEDS),--seeds $(FINAL_SEEDS)) $(if $(SIM_TIME),--sim-time $(SIM_TIME))
+SEEDS ?= 1 2 3
+FINAL_SEEDS ?= 1 2 3 4 5
 SIM_TIME ?= 60
 
-# The scratch binary name carries the build profile suffix; pick whatever exists.
-NS3_PROG := $(firstword $(wildcard $(NS3_DIR)/build/scratch/ns3.48-fairness-*))
+.DEFAULT_GOAL := build
+.PHONY: build smoke test sweep analysis all final-sweep final-analysis final demo-sweep demo clean
 
-.PHONY: build smoke sweep analysis all clean
+build:
+	@test -f "$(NS3_DIR)/ns3" || { echo 'Initialize the ns-3 submodule or set NS3_DIR.' >&2; exit 1; }
+	@cmp -s src/fairness.cc "$(NS3_DIR)/scratch/fairness.cc" || cp src/fairness.cc "$(NS3_DIR)/scratch/"
+	cd "$(NS3_DIR)" && $(NS3) build -j "$(JOBS)" scratch/fairness
 
-$(NS3_DIR)/scratch/fairness.cc: src/fairness.cc
-	cp src/fairness.cc $@
+# Ask the wrapper for the active profile's binary AFTER building. This handles
+# custom output directories, release builds with no suffix and old profiles.
+fairness = $$(cd "$(NS3_DIR)" && $(NS3) run --no-build --command-template='echo %s' scratch/fairness)
 
-build: $(NS3_DIR)/scratch/fairness.cc
-	cd $(NS3_DIR) && ./ns3 build fairness
+smoke sweep analysis: root := $(or $(RESULTS),results)
+sweep analysis: matrix := checkpoint
+sweep analysis: seeds := $(SEEDS)
+final-sweep final-analysis: root := $(or $(RESULTS),results/final)
+final-sweep final-analysis: matrix := final
+final-sweep final-analysis: seeds := $(FINAL_SEEDS)
+demo-sweep demo: root := $(or $(RESULTS),results/demo)
+demo-sweep demo: matrix := demo
+demo-sweep demo: seeds := 1
 
 smoke: build
-	mkdir -p $(RESULTS)/smoke
-	cd $(NS3_DIR) && ./ns3 run "fairness --flows=3 --algos=reno,cubic,bbr --qdisc=fifo \
-		--traffic=bulk --simTime=20 --seed=1 \
-		--outDir=$(abspath $(RESULTS)/smoke) --tag=smoke"
+	mkdir -p "$(root)/smoke"
+	@prog="$(fairness)" && "$$prog" --flows=3 --algos=reno,cubic,bbr --qdisc=fifo \
+		--traffic=bulk --simTime=20 --seed=1 --outDir="$(root)/smoke" --tag=smoke
 
-sweep: build
-	chmod +x scripts/run-sweep.sh
-	./scripts/run-sweep.sh $(NS3_PROG) $(abspath $(RESULTS)/sweep) $(SEEDS) \
-		--par $(PAR) --sim-time $(SIM_TIME)
+test: build
+	@prog="$(fairness)" && FAIRNESS_BINARY="$$prog" $(PY) -m unittest discover -s tests -v
 
-analysis:
-	$(PY) analysis/plot.py --results $(RESULTS)
+sweep final-sweep demo-sweep: build
+	@prog="$(fairness)" && bash scripts/run-sweep.sh "$$prog" "$(root)/sweep" $(seeds) \
+		--matrix $(matrix) --par "$(PAR)" --sim-time "$(SIM_TIME)"
 
+# Ensure analysis follows the sweep even under make -j. A standalone analysis
+# target must never start a simulator or rebuild ns-3.
 all: sweep analysis
+final: final-sweep final-analysis
+demo: demo-sweep
+ifneq ($(filter all sweep,$(MAKECMDGOALS)),)
+analysis: sweep
+checkpoint_args := --seeds $(SEEDS) --sim-time $(SIM_TIME)
+endif
+ifneq ($(filter final final-sweep,$(MAKECMDGOALS)),)
+final-analysis: final-sweep
+final_args := --seeds $(FINAL_SEEDS) --sim-time $(SIM_TIME)
+endif
+analysis: args := $(checkpoint_args)
+final-analysis: args := $(final_args)
+demo: args := --seeds 1 --sim-time $(SIM_TIME)
+analysis final-analysis demo:
+	$(PY) analysis/plot.py --results "$(root)" --matrix $(matrix) $(args)
 
 clean:
-	rm -rf $(RESULTS)
+	rm -rf -- "$(or $(RESULTS),results)"
