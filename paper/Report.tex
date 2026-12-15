@@ -34,9 +34,12 @@ we test every assignment of the algorithms to paths. At 22, 44, and
 across the six assignments is \mixed{jain}{fifo} for FIFO and
 \mixed{jain}{fqcodel} for FQ-CoDel. The corresponding total goodputs
 are \mixed{total_mbps}{fifo} and \mixed{total_mbps}{fqcodel}~Mb/s.
-We use per-flow shares, observed IP losses, and delay to assess the cost
-of this change. A separate comparison holds the queue at 76 packets
-as RTT changes.
+The mean one-way IP delay falls from \mixed{delay_ms}{fifo}~ms to
+\mixed{delay_ms}{fqcodel}~ms when switching queues, while observed
+IP loss rises by \mixed{loss_pct}{delta} percentage points.
+In homogeneous bulk transfers on FIFO with the queue fixed at 76
+packets, the longest path receives less payload than the shortest with
+NewReno and CUBIC and more with BBRv1 at every unequal RTT profile.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -88,8 +91,10 @@ here. Our measurements concern the original BBR model in ns-3.48,
 which the ns-3 project validated against Linux 5.4~\cite{ns3}.
 They do not establish how BBRv2 or BBRv3 would behave.
 
-FQ-CoDel combines flow classification, deficit-based scheduling,
-and a CoDel active queue manager for each queue~\cite{fq}. It gives
+First-in, first-out (FIFO) service keeps packets in arrival order.
+Flow Queue CoDel (FQ-CoDel) combines flow classification,
+deficit-based scheduling, and a controlled delay (CoDel) active
+queue manager for each queue~\cite{fq}. It gives
 a busy flow fewer opportunities to crowd out another backlogged flow.
 A sender without data ready to send can still receive a smaller share.
 The experiment measures the combined effect of replacing FIFO with
@@ -215,14 +220,31 @@ starts with an off period after connection establishment. Three such
 senders have a nominal combined rate of 15~Mb/s before TCP backpressure.
 An application pause can leave TCP with queued data.
 
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{buffer_sweep.pdf}
+\caption{Mixed bulk traffic across five queue limits. Goodput covers
+58 seconds. The IP diagnostics include the final second.}
+\label{fig:buffer}
+\end{figure*}
+
 \subsection{Performance results for homogeneous flows}
-At $4\times$ RTT and one BDP, the shortest and longest NewReno
-paths deliver \result{gp-reno-fifo-0} and \result{gp-reno-fifo-2}~Mb/s
-on FIFO. For BBRv1 these values are \result{gp-bbr-fifo-0} and
-\result{gp-bbr-fifo-2}~Mb/s. Figure~\ref{fig:rtt} shows the effect
-of moving from equal RTTs to an eightfold difference. CUBIC's
-FIFO Jain index changes from \baseJ{cubic}{1}{fifo} at equal RTTs
-to \baseJ{cubic}{8}{fifo} at $8\times$.
+The direction of the imbalance depends on the controller
+(Fig.~\ref{fig:rtt}). At $4\times$ RTT and one BDP on FIFO, the
+shortest and longest NewReno paths deliver \result{gp-reno-fifo-0}
+and \result{gp-reno-fifo-2}~Mb/s. For BBRv1 the corresponding values
+are \result{gp-bbr-fifo-0} and \result{gp-bbr-fifo-2}~Mb/s.
+The long-minus-short gap is \edge{reno}{4}{1}~pp for NewReno,
+\edge{cubic}{4}{1}~pp for CUBIC, and $+\edge{bbr}{4}{1}$~pp for
+BBRv1. This reversal is consistent with the longer probing periods
+discussed by Ma et al.~\cite{ma}. Our runs measure the allocation
+and do not isolate the contribution of each BBR phase.
+
+BBRv1's mean FIFO index falls from \baseJ{bbr}{1}{fifo} at equal
+RTTs to \baseJ{bbr}{8}{fifo} at $8\times$. FQ-CoDel raises the latter
+to \baseJ{bbr}{8}{fqcodel}. Even then the longest path retains a
+\result{bbr-bulk-8-1-edge_share_gap-fqcodel-mean}~pp advantage. A
+near-unit index can coexist with a visible difference in flow shares.
 
 \begin{table}[t]
 \caption{Mean Payload Goodput at 22, 44, and 88~ms (Mb/s)}
@@ -276,15 +298,14 @@ using one BDP (152 packets) instead gives gaps of \edge{reno}{8}{1},
 \edge{cubic}{8}{1}, and \edge{bbr}{8}{1}~pp for NewReno, CUBIC, and
 BBRv1, respectively. A positive gap favors the longer path.
 
-\subsection{Rotating the mixed assignment}
-\begin{figure*}[!t]
-\centering
-\includegraphics[width=\linewidth]{buffer_sweep.pdf}
-\caption{Mixed bulk traffic across five queue limits. Goodput covers
-58 seconds. The IP diagnostics include the final second.}
-\label{fig:buffer}
-\end{figure*}
+CUBIC illustrates why the two normalizations matter. At one BDP its
+FIFO index rises from \baseJ{cubic}{4}{fifo} to \baseJ{cubic}{8}{fifo}
+between $4\times$ and $8\times$. With 76 packets at both ratios, the
+index instead falls to \result{cubic-bulk-8-0.5-jain-fifo-mean}.
+The sign of the share gap survives this change for every controller,
+but the size of the gap and the ordering of fairness values can change.
 
+\subsection{Rotating the mixed assignment}
 At 22, 44, and 88~ms, BBRv1 receives
 \result{position-fifo-bbr-0}\%, \result{position-fifo-bbr-1}\%, and
 \result{position-fifo-bbr-2}\% of aggregate payload respectively
@@ -295,15 +316,26 @@ and \result{position-fqcodel-bbr-2}\%.
 These conditional percentages describe different experiments.
 At each position the other two controllers exchange paths, so the
 comparison accounts for their ordering. Across all six orderings,
-BBRv1's FIFO share is \mixed{share_bbr}{fifo}\%. For comparison,
-when all three paths have the same 22~ms RTT, its share is
-\result{mixed-bulk-1-1-share_bbr-fifo-mean}\%.
+BBRv1's FIFO share is \mixed{share_bbr}{fifo}\%. The fixed assignment
+gives a mean FIFO index of \result{j-reno+cubic+bbr-fifo}, compared
+with \mixed{jain}{fifo} across all six. Always putting BBRv1 on the
+longest path exaggerates the typical imbalance for this set of paths.
+
+The mixed runs also expose a change of direction when the cap is
+held fixed. From $1\times$ to $8\times$, the mean FIFO index rises
+from \mixFIFO{1}{1}{jain} to \mixFIFO{8}{1}{jain} at one BDP.
+At 76 packets, it falls from \mixFIFO{1}{4}{jain} to
+\mixFIFO{8}{0.5}{jain}. With all three RTTs at 22~ms, BBRv1 takes
+\mixFIFO{1}{1}{share_bbr}\% of the payload at 19 packets and
+\mixFIFO{1}{4}{share_bbr}\% at 76. Even at identical RTTs the
+controller mix and available buffering can produce an uneven split.
 
 \subsection{Queue discipline and cost}
 \begin{table}[t]
 \caption{Mixed Bulk Traffic at $4\times$ RTT and One BDP}
 \label{tab:cost}
 \centering
+\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
 Measure & FIFO & FQ-CoDel & Paired change $\pm$ SD\\
@@ -317,27 +349,45 @@ Measure & FIFO & FQ-CoDel & Paired change $\pm$ SD\\
 \end{tabular}
 \end{table}
 
-Across 360 matched configuration pairs, FQ-CoDel gives a higher
-five-run mean $J$ in \result{improved} pairs and a lower mean in
-\result{declined}. The changes range from \result{delta-low} to
-\result{delta-high}. This is a descriptive count over the tested
-grid. It gives six mixed assignments to every three homogeneous
-groups and treats a small difference the same as a large one.
+FQ-CoDel gives a higher five-run mean $J$ in \result{improved} of
+360 matched configuration pairs. The changes range from
+\result{delta-low} to \result{delta-high}. At the individual run
+level, $J$ increases in \result{runs-improved} pairs and decreases in
+\result{runs-declined}. The count describes this particular grid.
+Six of the nine assignments are mixed, and small differences carry
+the same weight as large ones.
 
 Table~\ref{tab:cost} isolates the mixed bulk case at one BDP.
-Loss changes are in percentage points. The mean minimum flow share
+We compute changes before rounding and express loss changes in
+percentage points. The mean minimum flow share
 is \mixed{min_share}{fifo}\% with FIFO and
-\mixed{min_share}{fqcodel}\% with FQ-CoDel.
+\mixed{min_share}{fqcodel}\% with FQ-CoDel. The lower delay persists
+after weighting paths equally and subtracting their propagation terms.
+The more even shares come with a small reduction in total goodput and
+a higher fraction of observed losses.
 The mean numbers of unclassified IP packets at stop are
 \mixed{pending_ip_packets}{fifo} and
 \mixed{pending_ip_packets}{fqcodel}, respectively.
 Figure~\ref{fig:buffer} compares the same assignments as the
-queue limit changes.
+queue limit changes. At 0.25 BDP, BBRv1 takes
+\mixFIFO{4}{0.25}{share_bbr}\% of the FIFO payload. At four BDP its
+share falls to \mixFIFO{4}{4}{share_bbr}\% and CUBIC leads with
+\mixFIFO{4}{4}{share_cubic}\%. This sensitivity to the available
+buffer agrees with the motivation in Ware et al.~\cite{ware}.
+Increasing FIFO from two to four BDP raises one-way delay from
+\mixFIFO{4}{2}{delay_ms} to \mixFIFO{4}{4}{delay_ms}~ms with little
+additional goodput. For FQ-CoDel, the largest sampled queue contains
+\result{peak-mixed-fq-2} packets under the 152-packet cap and
+\result{peak-mixed-fq-4} under the 304-packet cap. Both peaks
+fall below the smaller cap, consistent with the nearly flat curves
+at large buffers.
 
 \subsection{Intermittent traffic and queue occupancy}
 For three BBRv1 flows on FIFO at $4\times$ and one BDP,
 bulk and on/off traffic produce mean Jain indices of
 \duty{bulk}{jain}{fifo} and \duty{onoff}{jain}{fifo}.
+Total payload goodput decreases from \duty{bulk}{total_mbps}{fifo}
+to \duty{onoff}{total_mbps}{fifo}~Mb/s.
 The root queue is empty in \duty{bulk}{queue_empty_after_10s}{fifo}\%
 of bulk samples and \duty{onoff}{queue_empty_after_10s}{fifo}\%
 of on/off samples after second 10. Counting empty samples alone
@@ -345,6 +395,23 @@ cannot establish a cause for a change in fairness. On/off sources
 also face a per-application demand limit, and the start phase is tied
 to sender position. Each source can keep transmitting buffered data
 while its application is off.
+
+The short-path advantage for CUBIC does not extend to every workload.
+At $8\times$ and one BDP on FIFO, the long-minus-short share gap
+changes from \edge{cubic}{8}{1}~pp with bulk traffic to
+$+\result{cubic-onoff-8-1-edge_share_gap-fifo-mean}$~pp with
+staggered on/off traffic.
+
+The time series also distinguish a congestion window from the data
+actually outstanding. For the first BBRv1 bulk run in this comparison,
+mean bytes in flight over the measurement window are
+\result{trace-mean-kib-0}, \result{trace-mean-kib-1}, and
+\result{trace-mean-kib-2}~KiB in path order. The long path's recorded
+window briefly reaches \result{trace-cwnd-max-bytes} bytes, the maximum
+unsigned 32-bit value. The largest sampled amount in flight on that
+path is only \result{trace-max-kib-2}~KiB. We preserve the raw event
+and mark it off scale in the trace plot. No goodput or fairness
+calculation uses the window as a proxy for delivered data.
 
 \subsection{Scope and reproducibility}
 The measured rates include connection establishment and transient
@@ -362,14 +429,17 @@ checks per-run inputs and file hashes, recomputes the metrics from
 receiver counters, and builds the figures and documents.
 
 \section{Conclusion}
-The order in which a mixed experiment assigns controllers to paths
-changes what can be inferred about RTT. In our balanced $4\times$
-bulk comparison, the FQ-CoDel change in mean fairness is
-$\mixed{jain}{delta}\pm\spread{jain}{delta}$ and the change in
-total goodput is $\mixed{total_mbps}{delta}$~Mb/s.
-The observed loss rate changes by $\mixed{loss_pct}{delta}$~pp.
-The individual flow rates and these costs put the fairness index
-in context.
+For bulk traffic on FIFO, the shortest path outperforms the longest
+in the NewReno and CUBIC groups, while the longest BBRv1 path gains
+share. In mixed traffic, rotating controller assignments and fixing
+the packet cap reveal how strongly the apparent RTT trend depends on
+the queue. FQ-CoDel improves average fairness across this grid.
+In the balanced $4\times$ bulk comparison the paired change is
+$\mixed{jain}{delta}\pm\spread{jain}{delta}$. The one-way delay also
+falls, but total goodput changes by $\mixed{total_mbps}{delta}$~Mb/s
+and observed loss rises by $\mixed{loss_pct}{delta}$~pp. The choice
+therefore depends on how much the application values each of these
+outcomes.
 
 \section*{AI Assistance}
 The checkpoint used Claude Code. OpenAI Codex assisted with the

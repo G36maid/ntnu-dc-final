@@ -13,6 +13,8 @@
 \definecolor{teal}{HTML}{00766C}
 \definecolor{amber}{HTML}{B74713}
 \definecolor{pale}{HTML}{CBD5E1}
+\title{RTT Fairness of TCP NewReno, CUBIC, and BBRv1}
+\author{Chung Yung-Chieh, Chen Wen-Yin, Stan Shih}
 \hypersetup{pdftitle={RTT Fairness of TCP NewReno, CUBIC, and BBRv1},
   pdfauthor={Chung Yung-Chieh, Chen Wen-Yin, Stan Shih}}
 \setbeamertemplate{navigation symbols}{}
@@ -87,7 +89,7 @@ same controllers, paths, and start times.
 \begin{frame}{How do we separate the controller from the path?}
 \large
 \lead{1 \quad Keep the controller fixed.}\par
-Vary the longest RTT from 22 to 176~ms. Which path gains?
+Vary the longest round-trip time (RTT) from 22 to 176~ms.
 \par\bigskip
 \lead{2 \quad Rotate the controllers.}\par
 Assign NewReno, CUBIC, and BBRv1 to the paths in all six orders.
@@ -98,6 +100,21 @@ to goodput, delay, and loss?
 \end{frame}
 
 \section{Experiment design}
+\begin{frame}{Why might RTT favor different senders?}
+\lead{NewReno grows its window as ACKs arrive.}\par
+With similar loss histories, a shorter feedback loop can help a
+sender recover more quickly.
+\par\bigskip
+\lead{CUBIC sets a window target using elapsed time.}\par
+Its target depends on time since congestion. ACK arrivals and the
+Reno-friendly region still affect the sending rate.
+\par\bigskip
+\lead{BBRv1 estimates bandwidth and minimum RTT.}\par
+When BBRv1 probes above its estimated rate, a longer probe can add
+more data to a shared queue.
+\noteLine{These are possible mechanisms. The experiment measures the resulting allocation.}
+\end{frame}
+
 \begin{frame}{All three flows cross the same bottleneck}
 \centering
 \begin{tikzpicture}[x=1cm,y=1cm,
@@ -119,7 +136,7 @@ to goodput, delay, and loss?
 \par\bigskip
 \lead{Example at $4\times$ RTT}\quad Each end adds $d$.
 The base RTTs are 22, 44, and 88~ms.
-\noteLine{Only the forward root queue changes. The device below it holds one waiting packet.}
+\noteLine{FIFO serves packets in arrival order. FQ-CoDel schedules flows separately and uses drops to control queueing delay. We change only the forward root queue.}
 \end{frame}
 
 \begin{frame}{The experiment covers 720 configurations}
@@ -166,13 +183,13 @@ Equal rates give 1. A single flow taking all payload gives $1/3$.
 \end{frame}
 
 \section{Question 1 / Homogeneous flows}
-\begin{frame}{Which path gains as RTTs diverge?}
+\begin{frame}{On FIFO, BBRv1 favors the longer path}
 \centering
 \includegraphics[height=6.05cm]{rtt_sweep.pdf}
-\par{\small A positive gap means the longest path gets more payload than the shortest path.}
+\par{\small In bulk transfers, the 22~ms NewReno and CUBIC flows outperform their longest paths.}
 \end{frame}
 
-\begin{frame}{One BDP holds more packets on a longer path}
+\begin{frame}{The buffer limit changes the CUBIC result}
 \begin{columns}[T,onlytextwidth]
 \begin{column}{.46\textwidth}
 \lead{The queue grows with RTT.}
@@ -205,13 +222,15 @@ BBRv1 & \edge{bbr}{8}{1} & \edge{bbr}{8}{0.5}\\
 \end{column}
 \end{columns}
 \par\bigskip
-The right table gives the long path's share minus the short path's
-share in percentage points, averaged over five bulk runs.
-\noteLine{For a fixed 76-packet cap across the four RTT profiles, use 4, 2, 1, and 0.5 BDP respectively.}
+From $4\times$ to $8\times$, CUBIC's FIFO index rises from
+\baseJ{cubic}{4}{fifo} to \baseJ{cubic}{8}{fifo} at one BDP.
+With 76 packets throughout, it falls to
+\result{cubic-bulk-8-0.5-jain-fifo-mean}.
+\noteLine{The right table shows the long path's share minus the short path's share in percentage points.}
 \end{frame}
 
 \section{Question 2 / Mixed flows}
-\begin{frame}{What happens when BBRv1 moves to the short path?}
+\begin{frame}{BBRv1's share depends on its assigned path}
 \centering
 \includegraphics[height=5.72cm]{mixed_permutations.pdf}
 \par\smallskip\small
@@ -219,8 +238,45 @@ BBRv1's FIFO share is \result{position-fifo-bbr-0}\% at 22~ms
 and \result{position-fifo-bbr-2}\% at 88~ms.
 \end{frame}
 
+\begin{frame}{A fixed packet limit reverses the RTT trend}
+Mixed bulk transfers on FIFO, averaged over six assignments and five RNG runs.
+\par\bigskip
+\begin{columns}[c,onlytextwidth]
+\begin{column}{.60\textwidth}
+\centering
+\begin{tikzpicture}[x=1.98cm,y=6.3cm,font=\small]
+  \foreach \y in {0.4,0.6,0.8,1.0}{
+    \draw[pale] (-.08,\y)--(3.18,\y);
+    \node[anchor=east,text=muted] at (-.1,\y) {\y};
+  }
+  \node[rotate=90] at (-.72,.7) {Mean Jain index};
+  \foreach \x/\r/\b in {0/1/4,1/2/2,2/4/1,3/8/0.5}{
+    \node[below] at (\x,.395) {$\r\times$};
+    \coordinate (a\x) at (\x,\mixFIFO{\r}{1}{jain});
+    \coordinate (b\x) at (\x,\mixFIFO{\r}{\b}{jain});
+    \fill[blue] (a\x) circle (2pt);
+    \fill[teal] ([xshift=-2pt,yshift=-2pt]b\x) rectangle ([xshift=2pt,yshift=2pt]b\x);
+  }
+  \draw[blue,very thick] (a0)--(a1)--(a2)--(a3);
+  \draw[teal,very thick] (b0)--(b1)--(b2)--(b3);
+  \node at (1.5,.265) {Longest / shortest base RTT};
+\end{tikzpicture}
+\end{column}
+\begin{column}{.37\textwidth}
+\lead{Circles / One BDP}\par
+The cap grows from 19 to 152 packets. Fairness rises from
+\mixFIFO{1}{1}{jain} to \mixFIFO{8}{1}{jain}.
+\par\bigskip
+\textbf{\color{teal}Squares / 76 packets}\par
+The cap stays fixed. Fairness falls from
+\mixFIFO{1}{4}{jain} to \mixFIFO{8}{0.5}{jain}.
+\end{column}
+\end{columns}
+\noteLine{The two series meet at $4\times$, where the one-BDP cap rounds up to 76 packets.}
+\end{frame}
+
 \section{Question 3 / Queue discipline}
-\begin{frame}{What does the queue change cost?}
+\begin{frame}{FQ-CoDel cuts delay and raises observed loss}
 Mixed bulk transfers at 22, 44, and 88~ms with a 76-packet limit.
 \par\bigskip
 \centering
@@ -239,42 +295,44 @@ Measure & FIFO & FQ-CoDel & Change $\pm$ SD\\
 \noteLine{Change is FQ-CoDel minus FIFO, in percentage points for shares and loss. Average the six orders within each RNG run, then compare five matched runs.}
 \end{frame}
 
-\begin{frame}{How much does the buffer limit matter?}
+\begin{frame}{A larger FIFO shifts payload from BBRv1 to CUBIC}
 \begin{columns}[c,onlytextwidth]
 \begin{column}{.68\linewidth}
 \includegraphics[width=\linewidth]{buffer_sweep.pdf}
 \end{column}
 \begin{column}{.30\linewidth}
 \lead{Same paths, five limits}\par\medskip
-The root queue ranges from 19 to 304 packets.
+BBRv1's FIFO share falls from \mixFIFO{4}{0.25}{share_bbr}\% to
+\mixFIFO{4}{4}{share_bbr}\% as the cap grows from 19 to 304 packets.
 \par\bigskip
-FQ-CoDel changes both scheduling and packet drops. These runs measure
-their combined effect.
+CUBIC leads at 304 packets with
+\mixFIFO{4}{4}{share_cubic}\% of the payload.
 \end{column}
 \end{columns}
 \end{frame}
 
 \section{Traffic and time series}
-\begin{frame}{Can an application pause empty the queue?}
+\begin{frame}{Intermittent BBRv1 traffic shares FIFO more evenly}
 Each on/off source offers 10~Mb/s for two seconds, then pauses for two.
 The three starts are staggered by $4/3$~s plus jitter.
 \par\bigskip
 \centering
-\renewcommand{\arraystretch}{1.25}
+\renewcommand{\arraystretch}{1.12}
 \begin{tabular}{@{}lrr@{}}
 \toprule
 Three BBRv1 senders on FIFO & Continuous & On/off\\
 \midrule
 Mean Jain index & \duty{bulk}{jain}{fifo} & \duty{onoff}{jain}{fifo}\\
+Total goodput (Mb/s) & \duty{bulk}{total_mbps}{fifo} & \duty{onoff}{total_mbps}{fifo}\\
 Empty queue samples (\%) &
 \duty{bulk}{queue_empty_after_10s}{fifo} & \duty{onoff}{queue_empty_after_10s}{fifo}\\
 \bottomrule
 \end{tabular}
-\par\bigskip
+\par\medskip
 \raggedright
-TCP can still transmit buffered bytes during an application pause.
+TCP can transmit buffered bytes during an application pause.
 The traffic pattern also changes who has data ready.
-\noteLine{Base RTTs of 22, 44, and 88~ms at one BDP. We sample the root queue every 10~ms from 10~s up to 59~s. Short empty intervals can be missed.}
+\noteLine{22, 44, and 88~ms at one BDP. Empty samples cover $[10,59)$~s on a 10~ms grid.}
 \end{frame}
 
 \begin{frame}{How much data is actually in flight?}
@@ -283,31 +341,34 @@ The traffic pattern also changes who has data ready.
 \includegraphics[width=\linewidth]{cwnd_bbr_fifo.pdf}
 \end{column}
 \begin{column}{.38\linewidth}
-\lead{Read the first two traces together.}\par\medskip
-The congestion window limits transmission. Bytes in flight track
-outstanding data.
+\lead{Follow the 88~ms path.}\par\medskip
+The triangle marks a brief congestion window near 4~GiB.
+Actual bytes in flight peak at \result{trace-max-kib-2}~KiB
+on our sample grid.
 \par\bigskip
-Read smoothed RTT alongside queue occupancy to see how the delay
-changes over time.
+The window limits sending. Only payload delivered to the sink
+counts toward goodput.
 \end{column}
 \end{columns}
 \end{frame}
 
 \section{Findings}
-\begin{frame}{What should we conclude from the matched pairs?}
-\lead{Across the full grid}\par
-FQ-CoDel produces a higher mean Jain index in \result{improved}
-of the 360 matched configurations. The smallest change is
-$\result{delta-low}$ and the largest is $\result{delta-high}$.
+\begin{frame}{What did we learn about sharing one link?}
+\lead{The controller and the queue both matter.}\par
+For bulk traffic at one BDP on FIFO, NewReno and CUBIC favor the short path.
+BBRv1 favors the long path. In mixed groups, buffer sizing can reverse
+the apparent RTT trend.
 \par\bigskip
-\lead{For mixed bulk traffic at $4\times$ RTT and one BDP}\par
-Fairness changes by $\mixed{jain}{delta}$. Total goodput changes by
-$\mixed{total_mbps}{delta}$~Mb/s and observed packet loss by
-$\mixed{loss_pct}{delta}$ percentage points.
+\lead{Mean fairness improves, with individual exceptions.}\par
+FQ-CoDel gives a higher mean Jain index in \result{improved} of 360
+configuration pairs. Among 1,800 matched runs,
+\result{runs-declined} have a lower index.
 \par\bigskip
-\lead{Scope}\par
-The experiment covers three flows on one 10~Mb/s link in ns-3.48.
-The BBR results apply to its BBRv1 model.
+\lead{The gain has a cost.}\par
+With mixed bulk traffic at $4\times$ and one BDP, one-way delay
+falls, observed loss rises by \mixed{loss_pct}{delta} percentage
+points and total goodput changes by $\mixed{total_mbps}{delta}$~Mb/s.
+\noteLine{Scope is three flows, one 10 Mb/s link, and the BBRv1 model in ns-3.48.}
 \end{frame}
 
 \section{Demo}

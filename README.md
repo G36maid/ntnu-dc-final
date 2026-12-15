@@ -6,6 +6,36 @@ which controller gets which path, and compare FIFO with FQ-CoDel at
 identical packet limits. The primary metric is Jain's index of application
 payload goodput. Per-flow rates, IP delay and loss put that index in context.
 
+## Findings from the 3,600-run study
+
+At **22/44/88 ms, one BDP (76 packets), continuous traffic**, the table
+averages the six mixed assignments within each RNG run, then gives all
+five runs equal weight. The change column uses the unrounded paired
+differences. SD is the sample standard deviation of those differences.
+
+| Measure | FIFO | FQ-CoDel | Change ± SD |
+|---|---:|---:|---:|
+| Jain index | 0.7228 | 0.9835 | +0.2607 ± 0.0078 |
+| Minimum flow share | 12.6% | 28.1% | +15.6 ± 0.7 pp |
+| Total payload goodput | 9.540 Mb/s | 9.295 Mb/s | −0.245 ± 0.023 Mb/s |
+| Mean one-way IP delay | 96.5 ms | 38.6 ms | −57.9 ± 0.8 ms |
+| Observed IP loss | 0.94% | 3.42% | +2.48 ± 0.12 pp |
+
+- At one BDP on FIFO, the 22 ms flow beats the longest path for
+  homogeneous NewReno and CUBIC bulk transfers at every unequal RTT ratio.
+  The longest BBRv1 flow wins the same comparison.
+- In mixed bulk traffic, putting BBRv1 on the 88 ms path gives it an
+  83.3% mean FIFO share, versus 43.8% at 22 ms. Each point averages both
+  orders of the other controllers. A fixed path order can overstate the
+  typical imbalance.
+- From 1× to 8× RTT, mixed FIFO fairness rises from 0.466 to 0.738
+  if the queue grows with the largest BDP. With 76 packets throughout,
+  fairness falls from 0.927 to 0.660.
+- FQ-CoDel raises mean fairness in all 360 configuration pairs in this
+  grid. It lowers fairness in 52 of the 1,800 individual matched runs.
+  The comparison changes scheduling and drop policy together. These
+  measurements concern three simulated flows and the ns-3 BBRv1 model.
+
 ## Reproduce the two-run demo
 
 Use Linux or WSL with Bash, GNU Make, coreutils, a C++23 compiler, CMake 3.25+,
@@ -108,6 +138,8 @@ Each run lives under `<root>/sweep/<configuration>/s<run>/`.
 - `queue.csv` and `inflight-f*.csv` sample queue occupancy and bytes in
   flight every 10 ms. `cwnd-f*.csv` and `rtt-f*.csv` record socket events.
   The trace plot marks any 32-bit maximum congestion window off scale.
+  `queue_peak_pkts` is the largest sample during the payload window.
+  Events between samples can exceed this value.
 - `.complete` records the executable SHA-256, arguments and checksums
   of all 12 CSVs. Rerunning the same sweep verifies these before skipping
   an intact run. Changed arguments, a changed binary or damaged CSVs
