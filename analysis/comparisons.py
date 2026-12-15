@@ -3,7 +3,7 @@
 from itertools import product
 from statistics import fmean, stdev
 
-from metrics import BUFFERS, HOMOGENEOUS, MIXED, QUEUES, RTTS, TRAFFIC, Case, Run, Study, require
+from metrics import BUFFERS, HOMOGENEOUS, MIXED, QUEUES, RTTS, TRAFFIC, Case, Run, Study, require, trace
 
 
 def paired_summary(fifo: list[float], fq: list[float]) -> dict:
@@ -87,10 +87,10 @@ def write_evidence(root, study: Study, rows: list[dict]) -> None:
         metric = r["metric"]
         prefix = f"{r['group']}-{r['traffic']}-{r['rtt_ratio']}-{r['buffer_bdp']}-{metric}"
         percent = "share" in metric or "fraction" in metric or metric == "queue_empty_after_10s"
+        decimals = {"jain": 4, "total_mbps": 3}.get(metric, 1 if percent or "delay" in metric else 2)
         for col in ("fifo", "fqcodel", "delta"):
             for suffix in ("mean", "sd"):
                 value = r[f"{col}_{suffix}"]
-                decimals = 3 if metric == "jain" else (1 if percent or "delay" in metric else 2)
                 put(f"{prefix}-{col}-{suffix}", value * 100 if percent else value, decimals)
 
     # A fixed assignment for the live demo and the five-run per-flow comparison.
@@ -99,7 +99,7 @@ def write_evidence(root, study: Study, rows: list[dict]) -> None:
             runs = study[Case(algo, q)]
             for i in range(3):
                 put(f"gp-{algo}-{q}-{i}", fmean(r.metrics[f"gp_f{i}_mbps"] for r in runs), 2)
-            put(f"j-{algo}-{q}", fmean(r.metrics["jain"] for r in runs), 3)
+            put(f"j-{algo}-{q}", fmean(r.metrics["jain"] for r in runs), 4)
         demo = study[Case(MIXED[0], q)][0]
         for key in ("gp_f0_mbps", "gp_f1_mbps", "gp_f2_mbps", "total_mbps", "loss_pct",
                     "delay_ms", "jain", "pending_ip_packets"):
@@ -111,18 +111,34 @@ def write_evidence(root, study: Study, rows: list[dict]) -> None:
                           for run in study[Case(order, q)]]
                 put(f"position-{q}-{algo}-{i}", 100 * fmean(shares), 1)
 
-    # Count directions across the 360 distinct configuration pairs, not seeds.
-    changes = []
+    # A positive mean for a configuration need not hold in each individual run.
+    changes, run_changes = [], []
     for case, runs in study.items():
         if case.queue == "fifo":
             other = study[Case(case.algo, "fqcodel", case.traffic, case.rtts, case.bdp)]
-            changes.append(fmean(b.metrics["jain"] - a.metrics["jain"]
-                                 for a, b in zip(runs, other, strict=True)))
-    require(len(changes) == 360, "incomplete paired comparison")
+            deltas = [b.metrics["jain"] - a.metrics["jain"] for a, b in zip(runs, other, strict=True)]
+            changes.append(fmean(deltas))
+            run_changes.extend(deltas)
+    require(len(changes) == 360 and len(run_changes) == 1800, "incomplete paired comparison")
     put("improved", sum(d > 0 for d in changes), 0)
-    put("declined", sum(d < 0 for d in changes), 0)
-    put("delta-low", min(changes), 3)
-    put("delta-high", max(changes), 3)
+    put("runs-improved", sum(d > 0 for d in run_changes), 0)
+    put("runs-declined", sum(d < 0 for d in run_changes), 0)
+    put("delta-low", min(changes), 5)
+    put("delta-high", max(changes), 5)
+    for b in (2, 4):
+        peaks = [r.metrics["queue_peak_pkts"] for order in MIXED
+                 for r in study[Case(order, "fqcodel", bdp=b)]]
+        put(f"peak-mixed-fq-{b}", max(peaks), 0)
+
+    # Use the same BBR transfer and time interval as the trace discussion.
+    run = study[Case("bbr", "fifo")][0]
+    for i in range(3):
+        times, outstanding = trace(run.path / f"inflight-f{i}.csv", "inflight_bytes")
+        in_window = (run.settings["warmup_s"] <= times) & (times < run.settings["sim_time_s"] - 1)
+        put(f"trace-mean-kib-{i}", outstanding[in_window].mean() / 1024, 1)
+        put(f"trace-max-kib-{i}", outstanding[in_window].max() / 1024, 1)
+    _, cwnd = trace(run.path / "cwnd-f2.csv", "cwnd_bytes")
+    put("trace-cwnd-max-bytes", cwnd.max(), 0)
     with (root / "evidence.tex").open("w", encoding="ascii") as f:
         for key, number in entries.items():
             f.write(r"\expandafter\def\csname measure-" + key + r"\endcsname{" + number + "}\n")

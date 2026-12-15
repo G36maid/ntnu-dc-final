@@ -129,6 +129,8 @@ class IntegrationTests(unittest.TestCase):
         run = simulate(1)
         self.assertEqual(run.settings["queue_pkts"], 10)
         self.assertEqual(run.settings["window_s"], 10)
+        t, q = trace(run.path / "queue.csv", "queue_pkts")
+        self.assertEqual(run.metrics["queue_peak_pkts"], max(q[(1 <= t) & (t < 11)]))
         self.assertNotEqual(run.counters["start_f0_s"], simulate(2).counters["start_f0_s"])
         self.assertTrue(0 < run.metrics["total_mbps"] <= 10)
         for i in range(3):

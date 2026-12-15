@@ -222,6 +222,7 @@ def read_run(path: Path, case: Case, seed: int, sim_time: float | None = None) -
         "total_mbps": total, "loss_pct": 100 * total_lost / total_tx,
         "pending_ip_packets": total_tx - total_rx - total_lost,
         "delay_ms": delay_sum / total_rx, "queue_mean_pkts": float(q.mean()),
+        "queue_peak_pkts": int(q.max()),
         "queue_empty_fraction": float((q == 0).mean()),
         "queue_empty_after_10s": float((later == 0).mean()) if later.size else None,
     })

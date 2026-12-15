@@ -37,9 +37,9 @@ plt.rcParams.update({
 
 def heading(fig, title: str, details: str, runs: list[Run]) -> None:
     if len(runs) == 1:
-        title += f"  ·  seed {runs[0].seed}"
+        title += f"  ·  RNG run {runs[0].seed}"
     else:
-        details += f"  ·  mean ± sample SD across {len(runs)} seeds"
+        details += f"  ·  mean ± sample SD across {len(runs)} RNG runs"
     height = fig.get_figheight()
     fig.get_layout_engine().set(rect=(0, 0, 1, 1 - 0.32 / height))
     fig.suptitle(title, y=1 - 0.05 / height, fontsize=15, fontweight="bold")
@@ -106,7 +106,8 @@ def fixed_slice(matrix: str, study: Study, goodput: bool):
                        error_kw={"capsize": 3, "elinewidth": 1.1, "ecolor": INK})
                 top = mean[0] + (sd[0] if sd is not None else 0)
                 ymax = max(ymax, top)
-                ax.annotate(f"{mean[0]:.2f}", (pos, top), xytext=(0, 4),
+                label = f"{mean[0]:.2f}" if goodput else f"{mean[0]:.3f}"
+                ax.annotate(label, (pos, top), xytext=(0, 4),
                             textcoords="offset points", ha="center", fontsize=8)
         ax.set_xticks(range(len(algos)), [LABELS[a] for a in algos])
         ax.set_xlim(-0.5, len(algos) - 0.5)
@@ -163,7 +164,7 @@ def mixed_permutations(study: Study):
         ax.margins(x=0.1)
     axes[0].set_ylabel("Share of payload goodput (%)")
     heading(fig, "Mixed flows at each RTT assignment",
-            "Bulk  ·  1 BDP  ·  two orderings per point per seed  ·  dashed line at ⅓",
+            "Bulk  ·  1 BDP  ·  two orders per point per run  ·  dashed line at ⅓",
             next(iter(study.values())))
     legend(fig, [LABELS[a] for a in HOMOGENEOUS])
     return fig
@@ -184,7 +185,7 @@ def buffer_sweep(study: Study):
         ax.set_xticks(range(len(BUFFERS)), BUFFERS)
         ax.set_xlabel("Root queue cap (max-RTT BDP)")
     heading(fig, "Mixed bulk performance across buffer sizes",
-            "22/44/88 ms  ·  six NewReno, CUBIC and BBRv1 orderings per seed",
+            "22/44/88 ms  ·  six NewReno, CUBIC and BBRv1 orders per run",
             next(iter(study.values())))
     legend(fig, [LABELS[q] for q in QUEUES])
     return fig
