@@ -1,0 +1,14 @@
+% Fail on a missing value instead of typesetting an empty table cell.
+\input{evidence.tex}
+\newcommand{\result}[1]{%
+  \ifcsname measure-#1\endcsname\csname measure-#1\endcsname%
+  \else\PackageError{Group10}{Missing measurement #1}{Run make documents on the full sweep.}\fi}
+% All short forms below name a slice explicitly. Shares use percent or pp.
+\newcommand{\bulk}[3]{\result{#1-bulk-4-1-#2-#3-mean}}
+\newcommand{\mixed}[2]{\bulk{mixed}{#1}{#2}}
+\newcommand{\spread}[2]{\result{mixed-bulk-4-1-#1-#2-sd}}
+\newcommand{\baseJ}[3]{\result{#1-bulk-#2-1-jain-#3-mean}}
+\newcommand{\edge}[3]{\result{#1-bulk-#2-#3-edge_share_gap-fifo-mean}}
+\newcommand{\mixFIFO}[3]{\result{mixed-bulk-#1-#2-#3-fifo-mean}}
+\newcommand{\demo}[2]{\result{demo-#1-#2}}
+\newcommand{\duty}[3]{\result{bbr-#1-4-1-#2-#3-mean}}

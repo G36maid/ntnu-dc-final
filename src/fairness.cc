@@ -10,28 +10,34 @@
 //     d = 5/10/20 ms  ->  RTT ~ 22/42/82 ms
 //   * per-flow congestion control: reno | cubic | bbr (ns-3.48 ships BBRv1)
 //   * traffic model: greedy bulk (BulkSend) or on/off (OnOffApplication)
-//   * pacing can be switched on/off for all flows (--pacing)
+//   * uniform pacing (--pacing), required for experiments containing BBR
 //
 // Outputs (per run directory):
 //   flows.csv     one row per flow: algo, delay, tx/rx bytes, goodput, loss, mean delay
 //   meta.csv      one row: full config echo + Jain index over per-flow goodputs
 //   cwnd-f<k>.csv congestion window trace (bytes vs time)
-//   rtt-f<k>.csv  socket RTT estimate trace (ms vs time)
+//   rtt-f<k>.csv  smoothed socket RTT estimate (ms vs time)
+//   inflight-f<k>.csv and queue.csv: TCP bytes in flight and root queue packets at 10 ms
 //
 // Build & run (from the final repo root):
 //   make build            # copies to $(NS3_DIR)/scratch/fairness.cc and builds
 //   make smoke            # 20 s sanity run into results/smoke/
 //   make sweep            # full checkpoint matrix into results/sweep/
 //
-// ns-3.48, C++17. Never edit inside ns-3/ - the Makefile copies this file in.
+// ns-3.48. Never edit inside ns-3/ - the Makefile copies this file in.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -48,18 +54,30 @@ using namespace ns3;
 namespace
 {
 
+constexpr int MAX_FLOWS = 8;
+constexpr uint32_t MSS = 1448; // MTU 1500 minus IPv4 + TCP with timestamps
+constexpr uint32_t DEVICE_QUEUE_PKTS = 1;
+constexpr uint32_t SAMPLE_MS = 10;
+constexpr int64_t JITTER_STREAM = 100;
+constexpr uint32_t BBR_STREAM_BASE = 4;
+
 std::vector<std::string>
-Split(const std::string& s, char sep)
+Split(const std::string& s)
 {
+    if (s.empty() || s.back() == ',')
+    {
+        throw std::invalid_argument("empty list element in '" + s + "'");
+    }
     std::vector<std::string> out;
     std::stringstream ss(s);
     std::string item;
-    while (std::getline(ss, item, sep))
+    while (std::getline(ss, item, ','))
     {
-        if (!item.empty())
+        if (item.empty())
         {
-            out.push_back(item);
+            throw std::invalid_argument("empty list element in '" + s + "'");
         }
+        out.push_back(item);
     }
     return out;
 }
@@ -79,34 +97,94 @@ Join(const std::vector<std::string>& v, char sep)
     return out;
 }
 
-// Tracers: one output stream per flow, opened by main before connecting.
-constexpr int MAX_FLOWS = 8;
-std::ofstream g_cwndFile[MAX_FLOWS];
-std::ofstream g_rttFile[MAX_FLOWS];
-
-void
-CwndTracer(uint32_t flow, uint32_t oldCwnd, uint32_t newCwnd)
+DataRate
+ReadRate(const std::string& value)
 {
-    if (g_cwndFile[flow].is_open())
+    // Reject missing or malformed numeric prefixes before ns-3 parses the unit.
+    const auto number = value.substr(0, value.find_first_not_of("0123456789."));
+    double amount = 0;
+    std::istringstream prefix(number);
+    std::istringstream input(value);
+    DataRate rate;
+    if (!(prefix >> amount) || !prefix.eof() || !std::isfinite(amount) || amount <= 0 ||
+        !(input >> rate) || rate.GetBitRate() == 0)
     {
-        g_cwndFile[flow] << Simulator::Now().GetSeconds() << "," << newCwnd << "\n";
+        throw std::invalid_argument("invalid or zero data rate '" + value + "'");
     }
+    return rate;
 }
 
-void
-RttTracer(uint32_t flow, Time oldRtt, Time newRtt)
+std::ofstream
+OpenCsv(const std::filesystem::path& path, const char* header)
 {
-    if (g_rttFile[flow].is_open())
-    {
-        g_rttFile[flow] << Simulator::Now().GetSeconds() << ","
-                        << newRtt.GetDouble() / 1e6 << "\n";
-    }
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(path);
+    out << std::setprecision(12) << header << '\n';
+    return out;
 }
+
+struct Flow
+{
+    Ptr<PacketSink> sink;
+    Time start;
+    uint64_t payloadBytes = 0;
+    uint64_t appTxBytes = 0;
+    uint32_t inFlight = 0;
+    std::ofstream cwndFile;
+    std::ofstream rttFile;
+    std::ofstream inflightFile;
+
+    void AppTx(Ptr<const Packet> packet)
+    {
+        appTxBytes += packet->GetSize();
+    }
+
+    void CwndChanged(uint32_t, uint32_t bytes)
+    {
+        cwndFile << Simulator::Now().GetSeconds() << ',' << bytes << '\n';
+    }
+
+    void RttChanged(Time, Time rtt)
+    {
+        rttFile << Simulator::Now().GetSeconds() << ',' << rtt.GetSeconds() * 1000 << '\n';
+    }
+
+    void InflightChanged(uint32_t, uint32_t bytes)
+    {
+        inFlight = bytes;
+    }
+
+    void Attach(Ptr<SourceApplication> source, TypeId expected, uint32_t i)
+    {
+        auto socket = source->GetSocket();
+        PointerValue cc;
+        if (!socket || !socket->GetAttributeFailSafe("CongestionOps", cc) || !cc.GetObject() ||
+            cc.GetObject()->GetInstanceTypeId() != expected)
+        {
+            throw std::runtime_error("unexpected TCP congestion control on flow " + std::to_string(i));
+        }
+        if (auto bbr = cc.Get<TcpBbr>())
+        {
+            // TcpBbr defaults every socket to stream 4. Give each flow its own stream.
+            bbr->SetStream(BBR_STREAM_BASE + i);
+        }
+        if (!socket->TraceConnectWithoutContext("CongestionWindow",
+                                                MakeCallback(&Flow::CwndChanged, this)) ||
+            !socket->TraceConnectWithoutContext("RTT", MakeCallback(&Flow::RttChanged, this)) ||
+            !socket->TraceConnectWithoutContext("BytesInFlight",
+                                                MakeCallback(&Flow::InflightChanged, this)))
+        {
+            throw std::runtime_error("cannot attach TCP traces to flow " + std::to_string(i));
+        }
+    }
+};
 
 } // namespace
 
 int
 main(int argc, char* argv[])
+try
 {
     // ------------------------------------------------------------------
     // Parameters
@@ -119,63 +197,125 @@ main(int argc, char* argv[])
     std::string bottleneckBw = "10Mbps";
     double bottleneckDelayMs = 1.0;
     std::string accessBw = "100Mbps";
-    double bufferBdp = 1.0;                    // fifo queue size, multiples of max-RTT BDP
+    double bufferBdp = 1.0;                    // both root queues, multiples of max-RTT BDP
     bool pacing = true;
     std::string onRate = "10Mbps";             // per-flow sending rate while ON
     double onTimeS = 2.0;
     double offTimeS = 2.0;
     double simTime = 60.0;
-    double warmup = 1.0;                       // apps start at warmup; goodput window follows
+    double warmup = 1.0;                       // earliest app start and goodput window start
+    double startJitterMs = 0.0;
     int seed = 1;
     std::string outDir = ".";
     std::string tag = "run";
 
     CommandLine cmd(__FILE__);
+    // ns-3's default string parser uses operator>> and silently stops at spaces.
+    // In particular, a quoted --outDir must never write into a truncated path.
+    auto addString = [&cmd](const char* name, const char* help, std::string& dest) {
+        cmd.AddValue(name, help, Callback<bool, const std::string&>([&dest](const std::string& s) {
+                         dest = s;
+                         return !s.empty();
+                     }), dest);
+    };
     cmd.AddValue("flows", "number of sender/receiver pairs", flows);
-    cmd.AddValue("algos", "per-flow CC algorithms, comma separated", algos);
-    cmd.AddValue("delaysMs", "per-flow access link delay in ms, comma separated", delaysMs);
-    cmd.AddValue("qdisc", "bottleneck queue discipline: fifo | fqcodel", qdisc);
-    cmd.AddValue("traffic", "traffic model: bulk | onoff", traffic);
-    cmd.AddValue("bottleneckBw", "bottleneck link data rate", bottleneckBw);
+    addString("algos", "per-flow CC algorithms, comma separated", algos);
+    addString("delaysMs", "per-flow access link delay in ms, comma separated", delaysMs);
+    addString("qdisc", "bottleneck queue discipline: fifo | fqcodel", qdisc);
+    addString("traffic", "traffic model: bulk | onoff", traffic);
+    addString("bottleneckBw", "bottleneck link data rate", bottleneckBw);
     cmd.AddValue("bottleneckDelayMs", "per-direction bottleneck link delay", bottleneckDelayMs);
-    cmd.AddValue("accessBw", "access link data rate", accessBw);
-    cmd.AddValue("bufferBdp", "fifo buffer size in multiples of max-RTT BDP", bufferBdp);
-    cmd.AddValue("pacing", "enable pacing for all flows", pacing);
-    cmd.AddValue("onRate", "on/off model: sending rate while ON", onRate);
+    addString("accessBw", "access link data rate", accessBw);
+    cmd.AddValue("bufferBdp", "root queue cap in multiples of max-RTT BDP", bufferBdp);
+    cmd.AddValue("pacing", "enable pacing for all flows (required with BBR)", pacing);
+    addString("onRate", "on/off model: sending rate while ON", onRate);
     cmd.AddValue("onTimeS", "on/off model: ON duration", onTimeS);
     cmd.AddValue("offTimeS", "on/off model: OFF duration", offTimeS);
     cmd.AddValue("simTime", "total simulation time in s", simTime);
-    cmd.AddValue("warmup", "application start time in s", warmup);
-    cmd.AddValue("seed", "RngRun seed (echoed to meta.csv)", seed);
-    cmd.AddValue("outDir", "output directory", outDir);
-    cmd.AddValue("tag", "run tag used in the meta row", tag);
+    cmd.AddValue("warmup", "start of the common goodput window in s", warmup);
+    cmd.AddValue("startJitterMs", "independent uniform source start jitter from 0 to J ms", startJitterMs);
+    cmd.AddValue("seed", "positive ns-3 RNG run number", seed);
+    addString("outDir", "output directory", outDir);
+    addString("tag", "run tag used in the meta row", tag);
     cmd.Parse(argc, argv);
 
-    flows = std::min(flows, MAX_FLOWS);
-    if (flows < 1)
+    if (flows < 1 || flows > MAX_FLOWS || seed < 1)
     {
-        std::cerr << "--flows must be in [1," << MAX_FLOWS << "]\n";
-        return 1;
+        throw std::invalid_argument("--flows must be in [1,8] and --seed must be positive");
+    }
+    if ((traffic != "bulk" && traffic != "onoff") || (qdisc != "fifo" && qdisc != "fqcodel"))
+    {
+        throw std::invalid_argument("choose --traffic=bulk|onoff and --qdisc=fifo|fqcodel");
+    }
+    if (tag.empty() || tag.find_first_of(",\"\r\n") != std::string::npos)
+    {
+        throw std::invalid_argument("use a non-empty tag without commas, quotes or line breaks");
+    }
+    if (!std::isfinite(bottleneckDelayMs) || bottleneckDelayMs < 0 ||
+        !std::isfinite(bufferBdp) || bufferBdp <= 0 || !std::isfinite(onTimeS) || onTimeS <= 0 ||
+        !std::isfinite(offTimeS) || offTimeS < 0 || !std::isfinite(startJitterMs) || startJitterMs < 0)
+    {
+        throw std::invalid_argument("invalid delay, buffer multiplier, on/off duration or jitter");
+    }
+    const auto bottleRate = ReadRate(bottleneckBw);
+    const auto accessRate = ReadRate(accessBw);
+    const auto sourceRate = ReadRate(onRate);
+    // OnOff starts OFF after connection; allow every source to reach its first ON phase.
+    const double phase = traffic == "onoff" ? (onTimeS + offTimeS) / flows : 0;
+    const double windowS = simTime - 1.0 - warmup;
+    if (!std::isfinite(warmup) || warmup < 0 || !std::isfinite(simTime) ||
+        simTime >= Time::Max().GetSeconds() ||
+        windowS <= phase * (flows - 1) + startJitterMs / 1000 + (traffic == "onoff" ? offTimeS : 0))
+    {
+        throw std::invalid_argument("allow time after warmup, staggering, jitter and before the 1 s drain");
     }
 
-    auto algoList = Split(algos, ',');
-    auto delayList = Split(delaysMs, ',');
-    for (size_t i = algoList.size(); i < (size_t)flows; i++)
+    const std::map<std::string, TypeId> algorithms = {{"reno", TcpNewReno::GetTypeId()},
+                                                       {"cubic", TcpCubic::GetTypeId()},
+                                                       {"bbr", TcpBbr::GetTypeId()}};
+    auto algoList = Split(algos);
+    auto delayList = Split(delaysMs);
+    const size_t algorithmCount = algoList.size();
+    const size_t count = static_cast<size_t>(flows);
+    for (size_t i = algorithmCount; i < count; ++i)
     {
-        algoList.push_back(algoList[i % algoList.size()]);
+        algoList.push_back(algoList[i % algorithmCount]);
     }
-    while (delayList.size() < (size_t)flows)
+    algoList.resize(count);
+    delayList.resize(count, delayList.back());
+    std::vector<double> accessMs(flows);
+    for (int i = 0; i < flows; ++i)
     {
-        delayList.push_back(delayList.back());
+        if (!algorithms.count(algoList[i]) || (!pacing && algoList[i] == "bbr"))
+        {
+            throw std::invalid_argument("choose reno|cubic|bbr; BBR requires --pacing=true");
+        }
+        std::istringstream delay(delayList[i]);
+        if (!(delay >> accessMs[i]) || !delay.eof() || !std::isfinite(accessMs[i]) || accessMs[i] < 0)
+        {
+            throw std::invalid_argument("invalid --delaysMs element '" + delayList[i] + "'");
+        }
     }
 
-    GlobalValue::Bind("RngRun", UintegerValue(seed));
-    // ns-3.48 pacing knob lives on TcpSocketState ("EnablePacing", default false).
-    // BBR force-enables it for itself (tcp-bbr.cc "BBR must use pacing");
-    // Reno/CUBIC get a Linux-style cwnd/srtt x1.2 rate from TcpSocketBase::UpdatePacingRate,
-    // so uniform pacing is well-defined for all three algorithms.
+    // Size both root queues to the same maximum propagation RTT, rounding only once.
+    const double maxAccessMs = *std::max_element(accessMs.begin(), accessMs.end());
+    const double maxRttS = 2 * (2 * maxAccessMs + bottleneckDelayMs) / 1000;
+    const double bdp = (bottleRate.GetBitRate() / 8.0) * maxRttS / MSS;
+    if (bdp <= 0 || bdp > std::numeric_limits<uint32_t>::max() ||
+        bdp * bufferBdp > std::numeric_limits<uint32_t>::max())
+    {
+        throw std::invalid_argument("invalid BDP or queue capacity");
+    }
+    const auto bdpPkts = static_cast<uint32_t>(std::ceil(bdp));
+    const auto queuePkts = static_cast<uint32_t>(std::ceil(bufferBdp * bdp));
+
+    RngSeedManager::SetSeed(1);
+    RngSeedManager::SetRun(seed);
+    auto jitter = CreateObject<UniformRandomVariable>();
+    jitter->SetStream(JITTER_STREAM);
+    // TcpBbr::InitPacingRate forces pacing, hence the explicit check above.
     Config::SetDefault("ns3::TcpSocketState::EnablePacing", BooleanValue(pacing));
-    // Large socket buffers so the 10 Mbps bottleneck, not the endpoints, is the limit.
+    Config::SetDefault("ns3::TcpSocket::SegmentSize", UintegerValue(MSS));
     Config::SetDefault("ns3::TcpSocket::SndBufSize", UintegerValue(4 << 20));
     Config::SetDefault("ns3::TcpSocket::RcvBufSize", UintegerValue(4 << 20));
 
@@ -195,253 +335,214 @@ main(int argc, char* argv[])
     stack.Install(routerL);
     stack.Install(routerR);
 
-    // Per-flow CC, configured per sender node before any socket exists.
-    for (int i = 0; i < flows; i++)
+    // Configure each sender before its socket is created.
+    for (int i = 0; i < flows; ++i)
     {
-        std::string tid;
-        if (algoList[i] == "reno")
-        {
-            tid = "ns3::TcpNewReno";
-        }
-        else if (algoList[i] == "cubic")
-        {
-            tid = "ns3::TcpCubic";
-        }
-        else if (algoList[i] == "bbr")
-        {
-            tid = "ns3::TcpBbr";
-        }
-        else
-        {
-            std::cerr << "unknown algorithm \"" << algoList[i] << "\" (reno|cubic|bbr)\n";
-            return 1;
-        }
-        Config::Set("/NodeList/" + std::to_string(senders.Get(i)->GetId()) +
-                        "/$ns3::TcpL4Protocol/SocketType",
-                    TypeIdValue(TypeId::LookupByName(tid)));
+        senders.Get(i)->GetObject<TcpL4Protocol>()->SetAttribute(
+            "SocketType",
+            TypeIdValue(algorithms.at(algoList[i])));
     }
 
     PointToPointHelper access;
-    access.SetDeviceAttribute("DataRate", StringValue(accessBw));
+    access.SetDeviceAttribute("DataRate", DataRateValue(accessRate));
     PointToPointHelper bottle;
-    bottle.SetDeviceAttribute("DataRate", StringValue(bottleneckBw));
-    bottle.SetChannelAttribute("Delay", StringValue(std::to_string(bottleneckDelayMs) + "ms"));
+    bottle.SetDeviceAttribute("DataRate", DataRateValue(bottleRate));
+    bottle.SetChannelAttribute("Delay", TimeValue(Seconds(bottleneckDelayMs / 1000)));
+    // Keep the device FIFO below traffic control small, so it cannot mask the root qdisc.
+    bottle.SetQueue("ns3::DropTailQueue",
+                    "MaxSize",
+                    QueueSizeValue(QueueSize(QueueSizeUnit::PACKETS, DEVICE_QUEUE_PKTS)));
 
     Ipv4AddressHelper address;
     address.SetBase("10.1.0.0", "255.255.255.0");
     std::vector<Ipv4Address> rxAddr(flows);
 
-    for (int i = 0; i < flows; i++)
+    for (int i = 0; i < flows; ++i)
     {
-        access.SetChannelAttribute("Delay",
-                                   StringValue(delayList[i] + "ms"));
-        auto left = access.Install(senders.Get(i), routerL);
-        address.Assign(left);
+        // Set both access links to the same delay, including fractional milliseconds.
+        access.SetChannelAttribute("Delay", TimeValue(Seconds(accessMs[i] / 1000)));
+        address.Assign(access.Install(senders.Get(i), routerL));
         address.NewNetwork();
 
-        access.SetChannelAttribute("Delay", StringValue(delayList[i] + "ms"));
-        auto right = access.Install(routerR, receivers.Get(i));
-        auto ifRight = address.Assign(right);
-        rxAddr[i] = ifRight.GetAddress(1);
+        auto right = address.Assign(access.Install(routerR, receivers.Get(i)));
+        rxAddr[i] = right.GetAddress(1);
         address.NewNetwork();
     }
 
     auto bottleLink = bottle.Install(routerL, routerR);
-
-    // Bottleneck queue discipline + BDP-sized fifo buffer.
-    // BDP uses the max-RTT flow so every flow's window fits once.
-    // NOTE: install BEFORE address.Assign - a device with IP already has
-    // a default root queue disc and refuses a second one.
-    double maxAccessMs = 0;
-    for (auto& d : delayList)
-    {
-        maxAccessMs = std::max(maxAccessMs, std::stod(d));
-    }
-    double maxRttS = 2 * (2 * maxAccessMs + bottleneckDelayMs) / 1000.0;
-    uint32_t bdpPkts = (uint32_t)std::ceil(
-        (DataRate(bottleneckBw).GetBitRate() / 8.0) * maxRttS / 1448.0);
-    uint32_t queuePkts = (uint32_t)std::ceil(bufferBdp * bdpPkts);
-
+    // Install on the forward bottleneck before IP assigns a default qdisc.
     TrafficControlHelper tch;
-    if (qdisc == "fifo")
-    {
-        tch.SetRootQueueDisc("ns3::PfifoFastQueueDisc",
-                             "MaxSize",
-                             QueueSizeValue(QueueSize(QueueSizeUnit::PACKETS, queuePkts)));
-    }
-    else if (qdisc == "fqcodel")
-    {
-        tch.SetRootQueueDisc("ns3::FqCoDelQueueDisc");
-    }
-    else
-    {
-        std::cerr << "unknown qdisc \"" << qdisc << "\" (fifo|fqcodel)\n";
-        return 1;
-    }
-    tch.Install(bottleLink.Get(0));
+    tch.SetRootQueueDisc(qdisc == "fifo" ? "ns3::FifoQueueDisc" : "ns3::FqCoDelQueueDisc",
+                         "MaxSize",
+                         QueueSizeValue(QueueSize(QueueSizeUnit::PACKETS, queuePkts)));
+    auto root = tch.Install(bottleLink.Get(0)).Get(0);
 
     address.SetBase("10.0.0.0", "255.255.255.0");
     address.Assign(bottleLink);
-
     Ipv4GlobalRoutingHelper::PopulateRoutingTables();
 
     // ------------------------------------------------------------------
     // Applications
     // ------------------------------------------------------------------
-    double phase = (onTimeS + offTimeS) / flows; // stagger on/off phases
-    for (int i = 0; i < flows; i++)
+    const auto dir = std::filesystem::path(outDir);
+    std::filesystem::create_directories(dir);
+    std::vector<Flow> records(flows);
+    const Time cutoff = Seconds(simTime - 1);
+    const Time stop = Seconds(simTime);
+    for (int i = 0; i < flows; ++i)
     {
-        uint16_t port = 9000 + i;
-        Address sinkLocal(InetSocketAddress(Ipv4Address::GetAny(), port));
-        PacketSinkHelper sinkHelper("ns3::TcpSocketFactory", sinkLocal);
+        auto& rec = records[i];
+        const auto suffix = "-f" + std::to_string(i) + ".csv";
+        rec.cwndFile = OpenCsv(dir / ("cwnd" + suffix), "t,cwnd_bytes");
+        rec.rttFile = OpenCsv(dir / ("rtt" + suffix), "t,rtt_ms");
+        rec.inflightFile = OpenCsv(dir / ("inflight" + suffix), "t,inflight_bytes");
+
+        const uint16_t port = 9000 + i;
+        PacketSinkHelper sinkHelper("ns3::TcpSocketFactory",
+                                    InetSocketAddress(Ipv4Address::GetAny(), port));
         auto sink = sinkHelper.Install(receivers.Get(i));
         sink.Start(Seconds(warmup));
-        sink.Stop(Seconds(simTime));
+        sink.Stop(stop);
+        rec.sink = DynamicCast<PacketSink>(sink.Get(0));
 
         Address remote(InetSocketAddress(rxAddr[i], port));
-        double startOffset = (traffic == "onoff") ? phase * i : 0;
+        ApplicationContainer app;
         if (traffic == "bulk")
         {
             BulkSendHelper bulk("ns3::TcpSocketFactory", remote);
-            bulk.SetAttribute("SendSize", UintegerValue(1400));
+            bulk.SetAttribute("SendSize", UintegerValue(MSS));
             bulk.SetAttribute("MaxBytes", UintegerValue(0));
-            auto app = bulk.Install(senders.Get(i));
-            app.Start(Seconds(warmup));
-            app.Stop(Seconds(simTime - 1.0));
+            app = bulk.Install(senders.Get(i));
         }
         else
         {
             OnOffHelper onoff("ns3::TcpSocketFactory", remote);
-            onoff.SetConstantRate(DataRate(onRate), 1400);
-            onoff.SetAttribute(
-                "OnTime",
-                StringValue("ns3::ConstantRandomVariable[Constant=" + std::to_string(onTimeS) + "]"));
-            onoff.SetAttribute(
-                "OffTime",
-                StringValue("ns3::ConstantRandomVariable[Constant=" + std::to_string(offTimeS) + "]"));
-            auto app = onoff.Install(senders.Get(i));
-            app.Start(Seconds(warmup + startOffset));
-            app.Stop(Seconds(simTime - 1.0));
+            onoff.SetConstantRate(sourceRate, MSS);
+            onoff.SetAttribute("OnTime",
+                               PointerValue(CreateObjectWithAttributes<ConstantRandomVariable>(
+                                   "Constant", DoubleValue(onTimeS))));
+            onoff.SetAttribute("OffTime",
+                               PointerValue(CreateObjectWithAttributes<ConstantRandomVariable>(
+                                   "Constant", DoubleValue(offTimeS))));
+            app = onoff.Install(senders.Get(i));
         }
+        const double offset = startJitterMs > 0 ? jitter->GetValue(0, startJitterMs) / 1000 : 0;
+        rec.start = Seconds(warmup + phase * i + offset);
+        app.Start(rec.start);
+        app.Stop(cutoff);
+        auto source = DynamicCast<SourceApplication>(app.Get(0));
+        if (!source->TraceConnectWithoutContext("Tx", MakeCallback(&Flow::AppTx, &rec)))
+        {
+            throw std::runtime_error("cannot trace application writes");
+        }
+        // SourceApplication creates its socket at startup. Attach before the first ACK.
+        Simulator::Schedule(rec.start + TimeStep(1), &Flow::Attach, &rec, source,
+                            algorithms.at(algoList[i]), i);
     }
 
     // ------------------------------------------------------------------
     // Instrumentation
     // ------------------------------------------------------------------
-    auto dir = std::filesystem::path(outDir);
-    std::filesystem::create_directories(dir);
-
-    for (int i = 0; i < flows; i++)
-    {
-        g_cwndFile[i].open(dir / ("cwnd-f" + std::to_string(i) + ".csv"));
-        g_rttFile[i].open(dir / ("rtt-f" + std::to_string(i) + ".csv"));
-        g_cwndFile[i] << "t,cwnd_bytes\n";
-        g_rttFile[i] << "t,rtt_ms\n";
-    }
-    double traceAt = warmup + (traffic == "onoff" ? phase * (flows - 1) : 0) + 0.5;
-    Simulator::Schedule(Seconds(traceAt), [&]() {
-        for (int i = 0; i < flows; i++)
+    FlowMonitorHelper fmh;
+    auto monitor = fmh.InstallAll();
+    auto queueFile = OpenCsv(dir / "queue.csv", "t,queue_pkts");
+    std::function<void()> sample = [&]() {
+        const Time now = Simulator::Now();
+        queueFile << now.GetSeconds() << ',' << root->GetNPackets() << '\n';
+        for (auto& rec : records)
         {
-            std::string base = "/NodeList/" + std::to_string(senders.Get(i)->GetId()) +
-                               "/$ns3::TcpL4Protocol/SocketList/0/";
-            Config::ConnectWithoutContext(base + "CongestionWindow",
-                                         MakeBoundCallback(&CwndTracer, i));
-            Config::ConnectWithoutContext(base + "RTT",
-                                         MakeBoundCallback(&RttTracer, i));
+            rec.inflightFile << now.GetSeconds() << ',' << rec.inFlight << '\n';
+        }
+        if (now + MilliSeconds(SAMPLE_MS) < stop)
+        {
+            Simulator::Schedule(MilliSeconds(SAMPLE_MS), sample);
+        }
+    };
+    Simulator::ScheduleNow(sample);
+
+    // Sinks start empty at warmup. Record delivered TCP payload for the same
+    // [warmup, cutoff) interval for all flows, including idle time and jitter.
+    Simulator::Schedule(cutoff, [&]() {
+        for (auto& rec : records)
+        {
+            rec.payloadBytes = rec.sink->GetTotalRx();
         }
     });
-
-    FlowMonitorHelper fmh;
-    Ptr<FlowMonitor> monitor = fmh.InstallAll();
-
-    double windowS = simTime - 1.0 - warmup; // apps stop at simTime - 1
-    struct Row
-    {
-        int flow;
-        std::string algo;
-        double delayMs;
-        uint64_t txBytes;
-        uint64_t rxBytes;
-        double goodputMbps;
-        uint32_t lostPct;
-        double meanDelayMs;
-    };
-    std::vector<Row> rows;
-
-    auto dump = [&]() {
-        monitor->CheckForLostPackets();
-        auto classifier = DynamicCast<Ipv4FlowClassifier>(fmh.GetClassifier());
-        for (auto& [flowId, st] : monitor->GetFlowStats())
-        {
-            auto meta = classifier->FindFlow(flowId);
-            int idx = -1;
-            for (int i = 0; i < flows; i++)
-            {
-                if (meta.destinationAddress == rxAddr[i])
-                {
-                    idx = i;
-                    break;
-                }
-            }
-            if (idx < 0)
-            {
-                continue;
-            }
-            Row r;
-            r.flow = idx;
-            r.algo = algoList[idx];
-            r.delayMs = std::stod(delayList[idx]);
-            r.txBytes = st.txBytes;
-            r.rxBytes = st.rxBytes;
-            r.goodputMbps = st.rxBytes * 8.0 / windowS / 1e6;
-            uint32_t total = st.rxPackets + st.lostPackets;
-            r.lostPct = total ? 100.0 * st.lostPackets / total : 0;
-            r.meanDelayMs = st.rxPackets ? st.delaySum.GetSeconds() * 1000.0 / st.rxPackets : 0;
-            rows.push_back(r);
-        }
-        std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.flow < b.flow; });
-
-        std::ofstream fc(dir / "flows.csv");
-        fc << "flow,algo,accessMs,rttApproxMs,txBytes,rxBytes,goodputMbps,lossPct,meanDelayMs\n";
-        for (auto& r : rows)
-        {
-            double rttApprox = 2 * (2 * r.delayMs + bottleneckDelayMs);
-            fc << r.flow << "," << r.algo << "," << r.delayMs << "," << rttApprox << ","
-               << r.txBytes << "," << r.rxBytes << "," << r.goodputMbps << "," << r.lostPct << ","
-               << r.meanDelayMs << "\n";
-        }
-
-        double sum = 0, sumSq = 0;
-        for (auto& r : rows)
-        {
-            sum += r.goodputMbps;
-            sumSq += r.goodputMbps * r.goodputMbps;
-        }
-        double jain = (rows.size() && sumSq > 0)
-                          ? sum * sum / (rows.size() * sumSq)
-                          : 0;
-
-        std::ofstream mc(dir / "meta.csv");
-        mc << "tag,flows,algos,qdisc,traffic,pacing,onRate,onS,offS,phaseS,bottleneckBw,"
-           << "bottleneckDelayMs,accessBw,bufferBdp,queuePkts,bdpPkts,simTime,seed,jain\n";
-        mc << tag << "," << flows << ",\"" << Join(algoList, '+') << "\"," << qdisc << ","
-           << traffic << "," << (pacing ? 1 : 0) << ",\"" << onRate << "\"," << onTimeS << ","
-           << offTimeS << "," << phase << ",\"" << bottleneckBw << "\"," << bottleneckDelayMs
-           << ",\"" << accessBw << "\"," << bufferBdp << "," << queuePkts << "," << bdpPkts << ","
-           << simTime << "," << seed << "," << jain << "\n";
-
-        std::cout << "== " << tag << " ==\n";
-        for (auto& r : rows)
-        {
-            std::cout << "  flow" << r.flow << " (" << r.algo << ", " << r.delayMs << "ms): "
-                      << r.goodputMbps << " Mbps, loss " << r.lostPct << "%\n";
-        }
-        std::cout << "  jain = " << jain << "\n";
-    };
-    Simulator::Schedule(Seconds(simTime), dump);
-
-    Simulator::Stop(Seconds(simTime + 0.5));
+    Simulator::Stop(stop);
     Simulator::Run();
+
+    // FlowMonitor includes headers, retransmissions and control traffic. Keep
+    // these IP diagnostics separate from goodput, allowing 1 s for draining.
+    // TCP can still have queued data at stop; do not mark all pending packets lost.
+    monitor->CheckForLostPackets();
+    auto classifier = DynamicCast<Ipv4FlowClassifier>(fmh.GetClassifier());
+    std::vector<const FlowMonitor::FlowStats*> stats(flows, nullptr);
+    for (const auto& [id, st] : monitor->GetFlowStats())
+    {
+        const auto tuple = classifier->FindFlow(id);
+        const int i = static_cast<int>(tuple.destinationPort) - 9000;
+        if (tuple.protocol == 6 && i >= 0 && i < flows && tuple.destinationAddress == rxAddr[i])
+        {
+            stats[i] = &st;
+        }
+    }
+
+    queueFile.close();
+    auto fc = OpenCsv(dir / "flows.csv",
+                      "flow,algo,accessMs,rttApproxMs,txBytes,rxBytes,goodputMbps,lossPct,meanDelayMs,"
+                      "payloadBytes,txPackets,rxPackets,lostPackets,pacingEnabled,startS,appTxBytes,"
+                      "payloadBytesAfterDrain");
+    double sum = 0;
+    double sumSq = 0;
+    std::cout << "== " << tag << " ==\n";
+    for (int i = 0; i < flows; ++i)
+    {
+        auto& rec = records[i];
+        rec.cwndFile.close();
+        rec.rttFile.close();
+        rec.inflightFile.close();
+        if (!stats[i] || !stats[i]->txPackets)
+        {
+            throw std::runtime_error("missing forward IP counters for flow " + std::to_string(i));
+        }
+        const auto& st = *stats[i];
+        const double rtt = 2 * (2 * accessMs[i] + bottleneckDelayMs);
+        const double goodput = rec.payloadBytes * 8.0 / windowS / 1e6;
+        const double loss = 100.0 * st.lostPackets / st.txPackets;
+        const double delay = st.rxPackets ? st.delaySum.GetSeconds() * 1000 / st.rxPackets : 0;
+        fc << i << ',' << algoList[i] << ',' << accessMs[i] << ',' << rtt << ','
+           << st.txBytes << ',' << st.rxBytes << ',' << goodput << ',' << loss << ',' << delay
+           << ',' << rec.payloadBytes << ',' << st.txPackets << ',' << st.rxPackets << ','
+           << st.lostPackets << ',' << pacing << ',' << rec.start.GetSeconds() << ','
+           << rec.appTxBytes << ',' << rec.sink->GetTotalRx() << '\n';
+        sum += goodput;
+        sumSq += goodput * goodput;
+        std::cout << "  flow" << i << " (" << algoList[i] << ", " << rtt << " ms RTT): "
+                  << goodput << " Mbps, loss " << loss << "%\n";
+    }
+    fc.close();
     Simulator::Destroy();
+    if (sumSq == 0)
+    {
+        throw std::runtime_error("no payload delivered in measurement window; Jain index undefined");
+    }
+    const double jain = sum * sum / (flows * sumSq);
+    auto mc = OpenCsv(dir / "meta.csv",
+                      "tag,flows,algos,qdisc,traffic,pacing,onRate,onS,offS,phaseS,bottleneckBw,"
+                      "bottleneckDelayMs,accessBw,bufferBdp,queuePkts,bdpPkts,simTime,seed,jain,"
+                      "warmup,windowS,delaysMs,segmentBytes,deviceQueuePkts,startJitterMs,sampleIntervalMs");
+    mc << tag << ',' << flows << ',' << Join(algoList, '+') << ',' << qdisc << ',' << traffic << ','
+       << pacing << ',' << onRate << ',' << onTimeS << ',' << offTimeS << ',' << phase << ','
+       << bottleneckBw << ',' << bottleneckDelayMs << ',' << accessBw << ',' << bufferBdp << ','
+       << queuePkts << ',' << bdpPkts << ',' << simTime << ',' << seed << ',' << jain << ','
+       << warmup << ',' << windowS << ',' << Join(delayList, '+') << ',' << MSS << ','
+       << DEVICE_QUEUE_PKTS << ',' << startJitterMs << ',' << SAMPLE_MS << '\n';
+    mc.close();
+    std::cout << "  jain = " << jain << '\n';
     return 0;
+}
+catch (const std::exception& e)
+{
+    std::cerr << "fairness: " << e.what() << '\n';
+    return 1;
 }
